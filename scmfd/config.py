@@ -1,0 +1,189 @@
+"""Configuration (config.json, user-editable) and runtime state (state.json)."""
+import copy
+import json
+import logging
+from pathlib import Path
+
+log = logging.getLogger("scmfd.config")
+
+ROOT = Path(__file__).resolve().parent.parent
+# Everything that's yours (settings and panels) is in one folder, and it's never part of the app.
+DATA = ROOT / "my-setup"
+CONFIG_PATH = DATA / "config.json"
+STATE_PATH = DATA / "state.json"
+
+# Dict keys whose value from config.json replaces the default wholesale instead of
+# being merged into it (otherwise default button mappings would linger).
+REPLACE_KEYS = {"buttons", "axes"}
+
+DEFAULTS = {
+    "display": {
+        # "auto" picks the 768x1024 WINWING USB display. Or e.g. "\\\\.\\DISPLAY5".
+        "monitor": "auto",
+        # Visible square [x, y, size] in panel pixels. null = bottom square of the panel.
+        "viewport": None,
+        "fps": 30,
+        # Phosphor glow strength, 0 = off.
+        "glow": 0.8,
+        "topmost": True,
+        # Never take keyboard focus away from the game.
+        "no_activate": True,
+        "font": "consolas,lucidaconsole,couriernew",
+        # Corner clock: "12h" or "24h".
+        "clock": "12h",
+    },
+    "osb": {
+        # Where the end buttons are, as fractions of the visible square (set them on the
+        # CAL page). row = x of the leftmost and rightmost button of the top/bottom rows,
+        # col = y of the top and bottom button of the left/right columns.
+        "row": [0.196, 0.804],
+        "col": [0.196, 0.804],
+        # Gap between the screen edge and the label, in pixels (at 768 px).
+        "inset": 30,
+        "font_size": 24,
+    },
+    "brightness": {
+        "steps": 20,
+        # Output intensity range; BRT moves within it.
+        "day": [0.35, 1.0],
+        # When BRT is an analog axis: below this (0-1) the display is OFF.
+        "axis_off_threshold": 0.03,
+        # Turning the knob all the way down switches the display off. false = it stops
+        # at the lowest step and the knob push switches off (this MFD's knob spins freely).
+        "knob_turns_off": False,
+        # Steps per click when the knob is spun fast (1 = no acceleration).
+        "knob_accel": 3,
+        "popup": True,
+    },
+    # The MFD's screen and button lights are on from Star Citizen's menu until it closes. The tray icon's menu
+    # changes these too.
+    "power": {
+        # false = only the knob push and the tray menu turn them on and off.
+        "auto": True,
+        # Turn off this many minutes after Star Citizen closes.
+        "off_after_min": 5,
+        # While it isn't running, pressing any MFD button turns them on for this many minutes.
+        "wake_min": 5,
+    },
+    # The picture comes on like an old CRT whenever the MFD turns on, and at Star Citizen's menu. The tray
+    # icon's menu switches this too.
+    "startup_animation": {
+        "enabled": True,
+        # Seconds to wait for the MFD screen to light up after it turns on. If you miss the start of the
+        # animation, make this longer.
+        "wake_delay_s": 1.5,
+    },
+    "device": {
+        # WINCTRL CarrierAce MFD 1.0 (USB HID game controller).
+        "vid": "4098",
+        "pid": "BEE0",
+        "name_contains": ["MFD"],
+    },
+    "controls": {
+        # false until the mapping wizard has run on this MFD.
+        "mapped": False,
+        # Windows button number (1-based, as in joy.cpl / SimAppPro) -> action.
+        "buttons": {str(i + 1): f"osb{i + 1}" for i in range(20)},
+        # Axis number (1-based) -> {"action": "brightness", "invert": bool}.
+        "axes": {},
+    },
+    # SHIP page: buttons that send key presses to Star Citizen. "4" is a green button, "i4" a black one
+    # in a gap. 18 is always MENU, and i16 is kept for MISL CLR. Buttons are dimmed (but still
+    # work) on foot and in EVA, unless they have "on_foot": true.
+    # keys: "ralt+l", "period", "k", "f1", "lshift+np5" ... (see scmfd/keys.py for names)
+    "sc_keys": {
+        # Only send while this program is the active window ("" = whatever is active).
+        "send_to": "StarCitizen.exe",
+        "hold_ms": 60,
+        # + and - buttons kept down hold their keys (max/min pips), but never longer than this (seconds)
+        "max_hold_s": 2.0,
+        # "choices" buttons (turrets): the selected choice is sent this long after your last press (seconds)
+        "choose_s": 1.0,
+        "buttons": {},
+    },
+    # Executive hangar (PYAM) status at the top of the SHIP page. The schedule is read
+    # from exec.xyxyll.com's app.js and checked again every refresh_hours.
+    # While the hangars are open, the countdown turns amber for the last closing_soon_min minutes (0 = never).
+    "hangar": {"enabled": True, "refresh_hours": 6, "closing_soon_min": 30},
+    # Status from Star Citizen's Game.log on the SHIP page. path "" = find it automatically.
+    "gamelog": {"enabled": True, "path": ""},
+    # The game's local telemetry stream (needs GRPC_CLIENT_SERVER_ENABLED=true for 4.10 LIVE).
+    "telemetry": {"enabled": True, "address": "127.0.0.1:2942"},
+    # SHIP page: flight assists are only shown when they differ from these (DECOUPLED always warns)
+    # groups: [first, last] side buttons whose marks are joined by a line at the screen edge
+    "ship_page": {
+        "assist_defaults": {"ESP": True, "GSAFE": False, "LIMIT": False},
+        "groups": [],
+    },
+    # How + and -, button marks and groups are drawn. See styles.py for the choices.
+    "style": {},
+    "profiles": {
+        "1": {"name": "FLT", "home": "HSI"},
+        "2": {"name": "SYS", "home": "SYS"},
+        "3": {"name": "SUPT", "home": "MENU"},
+    },
+    "colors": {
+        "fg": [80, 255, 100],
+        "info": [70, 205, 95],
+        "dim": [40, 150, 60],
+        "warn": [255, 200, 40],
+        "missile": [255, 130, 20],
+        "alert": [255, 70, 50],
+        "prompt": [226, 237, 226],      # soft white, as it looks with the glow: waiting for your next press
+    },
+}
+
+
+def _merge(base, over):
+    out = copy.deepcopy(base)
+    for k, v in over.items():
+        if k in REPLACE_KEYS or not (isinstance(v, dict) and isinstance(out.get(k), dict)):
+            out[k] = copy.deepcopy(v)
+        else:
+            out[k] = _merge(out[k], v)
+    return out
+
+
+def load_config(write_back=True):
+    user = {}
+    if CONFIG_PATH.exists():
+        try:
+            user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            bad = CONFIG_PATH.with_name("config.broken.json")
+            CONFIG_PATH.replace(bad)
+            log.error("config.json unreadable (%s); moved to %s and using defaults", e, bad.name)
+    cfg = _merge(DEFAULTS, user)
+    # v0.1 had a single "spread" (pitch between buttons); turn it into end positions
+    spread = cfg["osb"].pop("spread", None)
+    if spread is not None and "row" not in user.get("osb", {}):
+        ends = [round(0.5 - 2 * float(spread), 4), round(0.5 + 2 * float(spread), 4)]
+        cfg["osb"]["row"], cfg["osb"]["col"] = list(ends), list(ends)
+    if write_back:
+        save_config(cfg)  # adds any new keys so they are visible for editing
+    return cfg
+
+
+def save_config(cfg):
+    _write_json(CONFIG_PATH, cfg)
+
+
+def load_state():
+    try:
+        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    try:
+        _write_json(STATE_PATH, state)
+    except OSError as e:
+        log.warning("could not save state: %s", e)
+
+
+def _write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.replace(path)

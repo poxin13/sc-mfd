@@ -1,0 +1,1262 @@
+"""Main application: borderless window on the MFD screen, MFD input -> actions,
+render loop."""
+import argparse
+import math
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+# Keep receiving MFD buttons while Star Citizen has focus.
+os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
+
+import pygame  # noqa: E402
+
+from . import __version__, startup, styles, winmon  # noqa: E402
+from .config import ROOT, load_config, load_state, save_config, save_state  # noqa: E402
+from .crt import CrtStartup  # noqa: E402
+from .hw import InputManager, vidpid  # noqa: E402
+from .keys import KeySender  # noqa: E402
+from .hangar import HangarStatus  # noqa: E402
+from .gamelog import GameLog  # noqa: E402
+from .lights import Lights, percent_to_level  # noqa: E402
+from .pages import MISL_CLEAR_INNER, CalPage, HSIPage, MenuPage, ShipPage, SysPage, TestPage, norm_label  # noqa: E402
+from .power import GameWatch, PowerRules, reached_menu  # noqa: E402
+from .render import (BASE, BLACK_MARK_PX, EDGE_LINE_PX, MARK_PX, Painter, apply_glow, inner_anchor, inner_edge_point, osb_anchor,  # noqa: E402
+                     osb_edge_point, osb_hit)
+from .screen import Screen, find_screen  # noqa: E402
+from .sctelemetry import GameTelemetry  # noqa: E402
+from .telemetry import LiveTelemetry  # noqa: E402
+from .tray import SEPARATOR, Item, Tray  # noqa: E402
+from .wizard import MapWizard  # noqa: E402
+
+log = logging.getLogger("scmfd")
+PID_PATH = ROOT / "scmfd.pid"
+HELD_ACTIONS = {"power_off", "profile_1", "profile_2", "profile_3"}
+MONITOR_WAIT_S = 45     # how long to wait at start-up for the USB display to appear
+ANIMATION_FPS = 60      # while the startup animation plays, so it's smooth
+# While Windows sets up its displays (at sign-in, or after sleep, a replug or a display change), the MFD's
+# backlight could come back on without the screen reporting it. So if the MFD should be off, it's told
+# again this many seconds later.
+OFF_AGAIN_S = (2, 5, 15)
+MONITOR_CHECK_S = 3.0   # how often to make sure the window is still on the MFD screen
+# Measured: the MFD's encoder sends a click at most every ~60 ms. Gaps below this
+# (allowing for frame timing) mean the knob is being spun fast.
+KNOB_FAST_GAP_S = 0.11
+GLOW_MAX, GLOW_STEP = 1.6, 0.2  # CONT rocker range for the phosphor glow
+# DAY / NGT: button lights brighter / dimmer by this many percent; held down, it keeps going
+LIGHT_STEP, LIGHT_HOLD_S, LIGHT_REPEAT_S = 10, 0.5, 0.15
+# choices in the tray icon's menu (percent, then minutes)
+LIGHT_CHOICES, OFF_AFTER_CHOICES, WAKE_CHOICES = (0, 10, 25, 50, 75, 100), (1, 5, 10, 15, 30, 60), (1, 5, 10, 15, 30)
+# Alert frames around the edge of every page
+# frame, from the screen edge inward: (offset, thickness, brightness) at 768 px. A solid band, then
+# gap/line/gap/line on black, each line dimmer: a retro stepped fade, 20 px in total.
+FRAME_BANDS = ((0, 10, 1.0), (12, 3, 0.6), (17, 3, 0.3))
+FRAME_PX = 20
+# Popups (brightness and so on), as fractions of the visible square: left, top, right, bottom. On the SHIP
+# page that's below the warnings, and above the exec hangar and the part hidden by the joystick.
+POPUP_AREA = (0.19, 0.537, 0.81, 0.650)
+# Keep flashing this long after the game's HIT light goes out. Hits closer together than this make one
+# steady alert, instead of it stopping and starting through a fight.
+HIT_HOLD_S = 1.5
+# White is only for things waiting for your next press. Full glow makes filled boxes about 1.55 times brighter
+# and thin parts (text, outlines, edge marks) 1.3-1.4 times, in step with the glow level. White is darkened by
+# this much first, so it doesn't turn pure white at full glow or look grey (like an unavailable button) at none.
+WHITE_GLOW = {"prompt": 0.38, "prompt_fill": 0.57}
+
+
+def _whole(value, default, lowest, highest):
+    """A whole number from a settings file, kept within its limits."""
+    try:
+        return max(lowest, min(highest, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _seconds(value, default, highest):
+    """A time from a settings file, kept within its limits."""
+    try:
+        return max(0.0, min(highest, float(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _lit(state):
+    return bool(state) and (state.startswith("MINOR") or state.startswith("MAJOR"))
+
+
+class App:
+    def __init__(self, args, cfg=None, keys=None):
+        """cfg = settings to use instead of config.json. keys = what to use instead of the real key sender."""
+        self.args = args
+        self.cfg = load_config(write_back=not args.snapshot) if cfg is None else cfg
+        self.style = styles.clean(self.cfg.get("style"))
+        st = {} if args.snapshot else load_state()
+        self.window_mode = bool(args.window)
+        self.running = True
+        self.t = 0.0
+        self.brt = min(1.0, max(0.05, float(st.get("brt", 0.8))))
+        self.off_switch = False
+        try:
+            self.glow = max(0.0, min(GLOW_MAX, float(st.get("glow", self.cfg["display"]["glow"]))))
+        except (TypeError, ValueError):
+            self.glow = 0.8
+        self.clock = time.monotonic
+        # real control of the MFD's screen and lights, and the tray icon: not in previews or snapshots
+        self.hardware = not (args.snapshot or args.window)
+        self.background = self.hardware and bool(getattr(args, "background", False))
+        pcfg = self.cfg["power"]
+        self.power = PowerRules(auto=self.hardware and pcfg.get("auto", True),
+                                off_after_min=_whole(pcfg.get("off_after_min"), 5, 1, 1440),
+                                wake_min=_whole(pcfg.get("wake_min"), 5, 1, 1440),
+                                now=self.clock(), awake=not self.background)
+        self.lights = _whole(st.get("lights"), 50, 0, 100)           # button lights, percent
+        # the screen's own backlight, if you've set it from the tray menu (None = leave it alone)
+        self.backlight = None if st.get("backlight") is None else _whole(st["backlight"], None, 1, 100)
+        self.game_watch = self.mfd_screen = self.mfd_lights = self.tray = None
+        self.restore_on_exit = True      # wake the screen before closing, so it's never stuck off
+        self._light_repeat = None        # [action, step, when to step again] while DAY / NGT is held
+        self._mon_missing = False
+        self._starts_with_windows = False
+        self._next_tray = 0.0
+        self.crt = CrtStartup()          # startup animation
+        self._mfd_was_on = None          # None = the app has only just started
+        self._ready_session = None       # the launch of Star Citizen that has reached its menu
+        self._off_again = []             # when to send "off" again, see OFF_AGAIN_S
+        self._knob_last, self._knob_dir = -9.0, 0
+        self.profile =int(st.get("profile", 1)) if str(st.get("profile", 1)) in "123" else 1
+        self.profile_pages = {int(k): v for k, v in st.get("profile_pages", {}).items() if k in ("1", "2", "3")}
+        self.popup = None
+        self.osb_flash = (0, -1.0)
+        self.inner_flash = (0, -1.0)
+        self.hit_until = -1.0          # HIT frame flashes until then
+        self.misl_ignored = False      # missile warning cleared by the button
+        self.misl_alert = False
+        self.misl_preview_until = -1.0
+        self.prev_page = None
+        self.page = None
+        self.sym = None
+        self.soft_areas = []      # (rect, level) to dim after the glow, see soften()
+        self.mon = None
+        self.hwnd = None
+        self._dirty_at = None
+        self._next_mon_check = MONITOR_CHECK_S
+        self._map_autostarted = False
+        tcfg = self.cfg["telemetry"]
+        self.game_tlm = GameTelemetry(tcfg.get("address", "127.0.0.1:2942")) if tcfg.get("enabled", True) else None
+        self.tel = LiveTelemetry(self.game_tlm)
+        self.hw = InputManager(self.cfg)
+        self.keys = keys if keys is not None else KeySender(
+            hold_ms=int(self.cfg["sc_keys"].get("hold_ms", 60)),
+            max_hold_s=float(self.cfg["sc_keys"].get("max_hold_s", 2.0)))
+        self.held = set()     # MFD buttons physically down right now, e.g. "osb4" or "inner2"
+        hcfg = self.cfg["hangar"]
+        self.hangar = HangarStatus(refresh_hours=hcfg.get("refresh_hours", 6),
+                                   network=not args.snapshot) if hcfg.get("enabled", True) else None
+        gcfg = self.cfg["gamelog"]
+        self.gamelog = GameLog(gcfg.get("path", "")) if gcfg.get("enabled", True) else None
+        d = self.cfg["display"]
+        self.paint = Painter(d["font"], self.cfg["colors"])
+        self.hint_paint = Painter(d["font"], {"fg": (110, 110, 110)})
+
+    # ---- setup ----------------------------------------------------------------
+    def start(self):
+        pygame.display.init()
+        pygame.font.init()
+        if not getattr(self.args, "editor", False):      # the editor never uses game controllers
+            pygame.joystick.init()
+        self.open_display()
+        if self.hardware:
+            self._start_hardware()
+        if self.hangar is not None:
+            self.hangar.start()
+        if self.gamelog is not None:
+            if self.args.snapshot:
+                self.gamelog.poll()  # one synchronous read for the PNGs
+            else:
+                self.gamelog.start()
+        if self.game_tlm is not None and not self.args.snapshot:
+            self.game_tlm.start()
+        self.pages = {cls.name: cls(self) for cls in (MenuPage, HSIPage, SysPage, ShipPage, TestPage, CalPage, MapWizard)}
+        first = "MAP" if self.args.map else self.profile_pages.get(self.profile) or self.profile_cfg(self.profile)["home"]
+        self.goto(first)
+
+    def open_display(self):
+        if self.args.snapshot:
+            self.panel_size = (768, 1024)
+            self.screen = self.panel = pygame.display.set_mode(self.panel_size)
+            self.show_hidden_area = True
+            return
+        if self.background:
+            mon = find_screen(self.cfg["display"]["monitor"])
+            if mon is None:
+                self._open_hidden()      # never a window on the main monitor: wait in the tray instead
+            else:
+                self._open_fullscreen(mon)
+            return
+        mons = winmon.list_monitors()
+        mon = None if self.window_mode else winmon.pick_monitor(mons, self.cfg["display"]["monitor"])
+        if mon is None and not self.window_mode:
+            log.info("MFD screen not found yet, waiting up to %ds for it", MONITOR_WAIT_S)
+            deadline = time.monotonic() + MONITOR_WAIT_S
+            while mon is None and time.monotonic() < deadline:
+                time.sleep(1.0)
+                mons = winmon.list_monitors()
+                mon = winmon.pick_monitor(mons, self.cfg["display"]["monitor"])
+        for m in mons:
+            log.info("monitor: %s", m)
+        if mon is None:
+            if not self.window_mode:
+                log.warning("No MFD screen found - running in a window instead")
+                self.hardware = False
+                self.power = PowerRules(auto=False)
+            self._open_window(mons)
+        else:
+            self._open_fullscreen(mon)
+
+    def _open_window(self, mons):
+        self.window_mode = True
+        self.show_hidden_area = True
+        self.panel_size = (768, 1024)
+        prim = next((m for m in mons if m.primary), None)
+        k = min(1.0, ((prim.h - 120) if prim else 900) / self.panel_size[1])
+        size = (round(self.panel_size[0] * k), round(self.panel_size[1] * k))
+        self.screen = pygame.display.set_mode(size)
+        pygame.display.set_caption(f"SC MFD {__version__} - window preview")
+        self.panel = self.screen if size == self.panel_size else pygame.Surface(self.panel_size)
+
+    def _open_hidden(self):
+        log.info("MFD screen not connected: waiting for it in the tray")
+        self.panel_size = (768, 1024)
+        self.screen = self.panel = pygame.display.set_mode(self.panel_size, pygame.HIDDEN)
+        self.show_hidden_area = False
+
+    def _open_fullscreen(self, mon):
+        log.info("using MFD screen %s", mon)
+        d = self.cfg["display"]
+        prev = winmon.foreground_window() if d["no_activate"] else None
+        os.environ["SDL_VIDEO_WINDOW_POS"] = f"{mon.x},{mon.y}"
+        self.mon = mon
+        self.panel_size = (mon.w, mon.h)
+        self.screen = self.panel = pygame.display.set_mode(self.panel_size, pygame.NOFRAME)
+        self.show_hidden_area = False
+        pygame.display.set_caption("SC MFD")
+        self.hwnd = pygame.display.get_wm_info().get("window")
+        if self.hwnd:
+            winmon.style_window(self.hwnd, mon, topmost=d["topmost"], no_activate=d["no_activate"])
+        if prev:
+            winmon.set_foreground(prev)  # hand focus straight back (e.g. to the game)
+
+    def check_monitor(self):
+        """Follow the MFD screen if Windows moves or re-sizes it, or it's unplugged and plugged back in."""
+        if not self.hardware:
+            return
+        setting = self.cfg["display"]["monitor"]
+        mon = find_screen(setting) if self.mon is None else winmon.pick_monitor(winmon.list_monitors(), setting)
+        if mon is None:
+            if self.mon is not None and not self._mon_missing:
+                log.info("MFD screen disconnected")
+                self._mon_missing = True
+            return
+        came_back = self._mon_missing or self.mon is None
+        self._mon_missing = False
+        if came_back:
+            log.info("MFD screen connected")
+            self.refresh_devices()
+        if self.mon is None:
+            self._open_fullscreen(mon)
+            return
+        moved = (mon.x, mon.y, mon.w, mon.h) != (self.mon.x, self.mon.y, self.mon.w, self.mon.h)
+        if not (moved or came_back):
+            return
+        if moved:
+            log.info("MFD screen changed to %s - moving window", mon)
+        if (mon.w, mon.h) != self.panel_size:
+            self._open_fullscreen(mon)
+        else:
+            self.mon = mon
+            d = self.cfg["display"]
+            winmon.style_window(self.hwnd, mon, topmost=d["topmost"], no_activate=d["no_activate"])
+
+    # ---- geometry -------------------------------------------------------------
+    def viewport(self):
+        """The visible square (x, y, size) inside the panel."""
+        pw, ph = self.panel_size
+        vp = self.cfg["display"].get("viewport")
+        if isinstance(vp, list) and len(vp) == 3:
+            S = max(200, min(int(vp[2]), pw, ph))
+            return max(0, min(int(vp[0]), pw - S)), max(0, min(int(vp[1]), ph - S)), S
+        S = min(pw, ph)
+        return (pw - S) // 2, ph - S, S  # bezel hides the top of the panel
+
+    def osb_layout(self):
+        """(row, col) end positions of the buttons, see render.py."""
+        out = []
+        for key in ("row", "col"):
+            try:
+                a, b = (float(v) for v in self.cfg["osb"][key])
+            except (KeyError, TypeError, ValueError):
+                a, b = 0.196, 0.804
+            out.append((a, b))
+        return tuple(out)
+
+    def profile_cfg(self, n):
+        return self.cfg["profiles"].get(str(n)) or {"name": f"P{n}", "home": "MENU"}
+
+    # ---- display state --------------------------------------------------------
+    @property
+    def display_on(self):
+        return self.power.on and not self.off_switch and self.brt > 0.0
+
+    def intensity(self):
+        lo, hi = self.cfg["brightness"].get("day", (0.35, 1.0))
+        f = lo + (hi - lo) * self.brt
+        if self.page.force_on:
+            f = max(f, 0.6)
+        return f
+
+    def knob_turn(self, d):
+        """One encoder click. The MFD sends at most one click per ~60 ms however fast
+        the knob spins, so clicks arriving at that rate mean a fast spin: make each
+        one count for several steps."""
+        now = self.clock()
+        gap = now - self._knob_last if d == self._knob_dir else 9.0
+        self._knob_last, self._knob_dir = now, d
+        fast = max(1, int(self.cfg["brightness"].get("knob_accel", 3)))
+        self.step_brt(d * (fast if gap < KNOB_FAST_GAP_S else 1))
+
+    def step_brt(self, d):
+        steps = max(1, int(self.cfg["brightness"]["steps"]))
+        if not self.power.on:
+            self.power.set(True, self.clock())     # turning the knob always wakes the display
+        # A free-spinning knob has no end stop to feel, so turning it only goes down to
+        # the lowest step; switching off is the knob push (or an OFF switch). Without
+        # either of those, turning to zero is the only way off, so allow it then.
+        mapped = self.hw.mapped_actions()
+        can_off = self.cfg["brightness"].get("knob_turns_off") or not ({"brt_push", "power_off"} & mapped)
+        lowest = 0 if can_off else 1
+        self.brt = max(lowest, min(steps, round(self.brt * steps) + d)) / steps
+        self.popup_brt()
+        self.mark_dirty()
+
+    def set_brt_axis(self, v, m, quiet=False):
+        v01 = (v + 1) / 2
+        if m.get("invert"):
+            v01 = 1 - v01
+        thr = float(self.cfg["brightness"]["axis_off_threshold"])
+        new = 0.0 if v01 < thr else max(0.01, min(1.0, (v01 - thr) / max(1e-6, 1 - thr)))
+        if abs(new - self.brt) > 0.004:
+            self.brt = new
+            if not self.power.on:
+                self.power.set(True, self.clock())
+            if not quiet:
+                self.popup_brt()
+            self.mark_dirty()
+
+    def step_lights(self, d):
+        """Button lights one step brighter (+1) or dimmer (-1), down to off."""
+        if not self.power.on:
+            return          # they're off with the screen, so you couldn't see the change
+        down = -(-self.lights // LIGHT_STEP)        # rounded up, so 25% goes down to 20% and up to 30%
+        steps = self.lights // LIGHT_STEP + 1 if d > 0 else down - 1
+        self.lights = max(0, min(100, steps * LIGHT_STEP))
+        self.popup = ("lights", None, self.t + 1.5)
+        self.mark_dirty()
+
+    # ---- screen power, button lights and tray icon --------------------------------
+    def _start_hardware(self):
+        self.game_watch = GameWatch()
+        self.game_watch.poll()          # know straight away, so the screen doesn't turn off and back on
+        self.game_watch.start()
+        self.mfd_screen = Screen(self.cfg["display"]["monitor"])
+        self.mfd_lights = Lights(self.cfg["device"])
+        self.tray = Tray("SC MFD")
+        threading.Thread(target=self._check_startup, name="startup", daemon=True).start()
+        self._update_power()
+        self._plan_off_again()
+        self.tray.start()
+
+    def _update_power(self):
+        """Apply the on/off rules to the screen and lights, and keep the tray icon up to date."""
+        if not self.hardware or self.game_watch is None:
+            return
+        for command in self.tray.poll():
+            self.on_tray(command)
+            self._next_tray = 0.0
+        was_on, game_was_running = self.power.on, self.power.game
+        self.power.update(self.clock(), self._game_ready())
+        if self.power.on != was_on:
+            log.info("MFD %s", self.power.describe(self.clock()).lower())
+        on = self.power.on and not self.off_switch
+        turned_on = on and self._mfd_was_on is False      # by a button, the knob, the tray or the game
+        game_started = self.power.game and not game_was_running
+        self._mfd_was_on = on
+        if not on:
+            self._stop_animation("the MFD was turned off")
+        elif (turned_on or game_started) and self.cfg["startup_animation"].get("enabled", True):
+            self.play_startup("Star Citizen is ready" if game_started else "turned on")
+        self.mfd_screen.set(on, self.backlight)
+        self.mfd_lights.set(percent_to_level(self.lights) if on else 0)
+        if self.t >= self._next_tray:
+            self._next_tray = self.t + 0.5
+            self.tray.show(f"SC MFD - {self._status()}", self.tray_menu(), on)
+
+    def _game_ready(self):
+        """Is Star Citizen running and past its splash and loading screens, with its menu up? None = can't
+        tell. Once it has got there, it stays ready until the game closes."""
+        watch = self.game_watch
+        if not watch.running:
+            self._ready_session = None
+            return watch.running
+        if self._ready_session == watch.session:
+            return True
+        if self.gamelog is None:
+            why = "Game.log is switched off, so there's no way to see its menu"
+        elif self.tel.live:
+            why = "it's sending telemetry"
+        else:
+            why = reached_menu(time.time(), watch.started_at, watch.seen_at, self.gamelog.state())
+        if why is None:
+            return False
+        self._ready_session = watch.session
+        log.info("Star Citizen is ready: %s", why)
+        return True
+
+    def _status(self):
+        """Short explanation for the tray icon."""
+        if (self.power.auto and not self.power.on and self.game_watch.running
+                and self._ready_session != self.game_watch.session):
+            return "Off: waiting for Star Citizen's menu"
+        return self.power.describe(self.clock())
+
+    def _stop_animation(self, why):
+        if self.crt.active:
+            log.info("startup animation stopped: %s", why)
+            self.crt.stop()
+
+    def play_startup(self, why="play it now"):
+        """Play the startup animation, waiting for the MFD screen to light up first if it was off."""
+        waking = self.mfd_screen is not None and not self.mfd_screen.lit
+        delay = _seconds(self.cfg["startup_animation"].get("wake_delay_s"), 1.5, 10.0)
+        self.crt.start(delay if waking else 0.0)
+        log.info("startup animation (%s)%s", why, ", waiting for the screen to light up" if waking else "")
+
+    def refresh_devices(self):
+        """Send the screen and light settings again: after a replug or sleep, they may have been forgotten."""
+        for device in (self.mfd_screen, self.mfd_lights):
+            if device is not None:
+                device.refresh()
+        self._plan_off_again()
+
+    def _plan_off_again(self):
+        self._off_again = [self.t + s for s in OFF_AGAIN_S]
+
+    def _send_off_again(self):
+        if self._off_again and self.t >= self._off_again[0]:
+            self._off_again.pop(0)
+            if self.mfd_screen is not None and self._mfd_was_on is False:
+                self.mfd_screen.refresh()
+
+    def _wake(self, act):
+        """A button was pressed. True = it only turned the MFD on."""
+        if not self.power.button(self.clock()):
+            return False
+        # switches still have to be followed, because their position is what matters
+        return not (act or "").startswith("profile_") and act != "power_off"
+
+    def tray_menu(self):
+        def choices(command, values, current, text):
+            return tuple(Item(text(v), f"{command}:{v}", checked=v == current)
+                         for v in sorted(set(values) | ({current} - {None})))
+
+        def minutes(n):
+            return f"{n} minute{'' if n == 1 else 's'}"
+
+        rules, screen = self.power, self.mfd_screen
+        backlight = screen.backlight if self.backlight is None else self.backlight
+        top = screen.backlight_max or 0
+        levels = choices("backlight", range(1, top + 1), backlight, lambda v: f"{v} of {top}") if top else ()
+        return (
+            Item(self._status(), enabled=False),
+            SEPARATOR,
+            Item(f"Turn screen and button lights {'off' if rules.on else 'on'}", "toggle", default=True),
+            Item("Automatic (follow Star Citizen)", "auto", checked=rules.auto),
+            SEPARATOR,
+            Item("Screen backlight", enabled=bool(levels), items=levels),
+            Item("Button lights", items=choices("lights", LIGHT_CHOICES, self.lights,
+                                                lambda v: f"{v}%" if v else "Off")),
+            Item("Startup animation", items=(
+                Item("Play at turn-on and when Star Citizen starts", "animation",
+                     checked=bool(self.cfg["startup_animation"].get("enabled", True))),
+                Item("Play it now", "play-animation"))),
+            SEPARATOR,
+            Item("After Star Citizen closes, turn off in", enabled=rules.auto,
+                 items=choices("off_after", OFF_AFTER_CHOICES, rules.off_after_min, minutes)),
+            Item("After a button press, stay on for", enabled=rules.auto,
+                 items=choices("wake", WAKE_CHOICES, rules.wake_min, minutes)),
+            SEPARATOR,
+            Item("Start with Windows", "startup", checked=self._starts_with_windows),
+            Item("Restart the MFD app", "restart"),
+            Item("Exit", "exit"),
+        )
+
+    def on_tray(self, command):
+        name, _, value = command.partition(":")
+        now = self.clock()
+        if name == "toggle":
+            self.power.toggle(now)
+        elif name == "auto":
+            self.power.set_auto(not self.power.auto, now)
+            self._save_power()
+        elif name == "off_after":
+            self.power.set_times(now, off_after_min=int(value))
+            self._save_power()
+        elif name == "wake":
+            self.power.set_times(now, wake_min=int(value))
+            self._save_power()
+        elif name == "backlight":
+            self.backlight = int(value)
+            self.mark_dirty()
+        elif name == "lights":
+            self.lights = int(value)
+            self.mark_dirty()
+        elif name == "animation":
+            settings = self.cfg["startup_animation"]
+            settings["enabled"] = not settings.get("enabled", True)
+            save_config(self.cfg)
+        elif name == "play-animation":
+            if not self.power.on and not self.power.button(now):
+                self.power.set(True, now)
+            self.play_startup()
+        elif name == "startup":
+            threading.Thread(target=self._toggle_startup, name="startup", daemon=True).start()
+        elif name == "restart":
+            subprocess.Popen(["cmd", "/c", str(ROOT / "run.bat")], cwd=str(ROOT),
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        elif name == "resume":
+            log.info("the PC woke up")
+            self.refresh_devices()
+        elif name == "display-change":
+            log.info("Windows changed its display settings")
+            self._plan_off_again()
+        elif name == "exit":
+            self.quit()
+        elif name == "session-end":
+            log.info("Windows is shutting down or signing out")
+            self.restore_on_exit = False
+            self.quit()
+
+    def _save_power(self):
+        rules = self.power
+        self.cfg["power"].update(auto=rules.auto, off_after_min=rules.off_after_min, wake_min=rules.wake_min)
+        save_config(self.cfg)
+
+    def _check_startup(self):
+        self._starts_with_windows = startup.is_on()      # asks Windows, which can be slow at sign-in
+
+    def _toggle_startup(self):
+        (startup.turn_off if startup.is_on() else startup.turn_on)()
+        self._check_startup()
+
+    def set_profile(self, n, quiet=False):
+        if n not in (1, 2, 3) or n == self.profile:
+            return
+        self.profile = n
+        if not self.page.exclusive:
+            self.goto(self.profile_pages.get(n) or self.profile_cfg(n)["home"])
+        if not quiet:
+            self.popup_text(f"PROFILE {n} · {self.profile_cfg(n)['name']}")
+        self.mark_dirty()
+
+    def popup_text(self, text, dur=1.5):
+        self.popup = ("text", text, self.t + dur)
+
+    def popup_brt(self):
+        if self.cfg["brightness"].get("popup", True):
+            self.popup = ("brt", None, self.t + 1.5)
+
+    def step_glow(self, d):
+        """CONT rocker: phosphor glow from crisp (0) to soft."""
+        self.glow = round(max(0.0, min(GLOW_MAX, self.glow + GLOW_STEP * d)), 2)
+        self.popup = ("cont", None, self.t + 1.5)
+        self.mark_dirty()
+
+    # ---- navigation -----------------------------------------------------------
+    def goto(self, name, remember=True):
+        page = self.pages.get(name) or self.pages["MENU"]
+        if self.page is not None and page is not self.page:
+            self.page.on_leave()
+            if not self.page.transient:
+                self.prev_page = self.page.name
+        self.page = page
+        if remember and not page.transient:
+            self.profile_pages[self.profile] = page.name
+            self.mark_dirty()
+        page.on_enter()
+
+    def press_inner(self, i):
+        """One of the 16 inner buttons in the gaps. Pages decide what they do."""
+        self.inner_flash = (i, self.t)
+        if i == MISL_CLEAR_INNER and self._misl_button():
+            self.misl_ignored = True
+            return
+        self.page.on_inner(i)
+
+    def _update_alerts(self):
+        annun = self.tel.annun if self.tel.live else {}
+        if _lit(annun.get("HIT")):
+            self.hit_until = self.t + HIT_HOLD_S
+        misl = _lit(annun.get("MISL")) or self.t < self.misl_preview_until
+        if not misl:
+            self.misl_ignored = False   # cleared warnings re-arm once the game drops them
+        self.misl_alert = misl and not self.misl_ignored
+
+    def preview_alert(self, kind):
+        """TEST page buttons: show an alert without being shot at."""
+        if kind == "hit":
+            self.hit_until = self.t + HIT_HOLD_S
+        else:
+            self.misl_preview_until, self.misl_ignored = self.t + 8.0, False
+
+    def _misl_button(self):
+        """The clear button shows while a missile warning is up, on pages that leave it free."""
+        return self.misl_alert and not self.page.exclusive and MISL_CLEAR_INNER not in self.page.inner_labels()
+
+    def press_osb(self, n):
+        self.osb_flash = (n, self.t)
+        if n == 18 and self.page.menu_button and 18 not in self.page.labels():
+            self.goto("MENU")
+        else:
+            self.page.on_osb(n)
+
+    def finish_mapping(self):
+        self.goto(self.profile_pages.get(self.profile) or self.profile_cfg(self.profile)["home"])
+        self.sync_held()
+
+    def cancel_mapping(self):
+        """Leave the wizard without saving; the previous mapping stays in use."""
+        self.goto("MENU")
+        self.popup_text("MAPPING CANCELLED\nOLD MAPPING KEPT", 2.5)
+        self.sync_held()
+
+    def quit(self):
+        self.running = False
+
+    # ---- input ----------------------------------------------------------------
+    def handle_event(self, ev):
+        t = ev.type
+        if t == pygame.QUIT:
+            self.quit()
+        elif t in (pygame.JOYDEVICEADDED, pygame.JOYDEVICEREMOVED, pygame.JOYBUTTONDOWN,
+                   pygame.JOYBUTTONUP, pygame.JOYAXISMOTION):
+            for e in self.hw.process(ev):
+                self.on_input(e)
+        elif t == pygame.KEYDOWN:
+            self.on_key(ev.key)
+        elif t == pygame.MOUSEBUTTONDOWN and ev.button == 1:
+            self.on_click(ev.pos)
+
+    def on_input(self, e):
+        kind = e[0]
+        if kind in ("connected", "disconnected"):
+            self.held.clear()
+            if kind == "connected" and self.mfd_lights is not None:
+                self.mfd_lights.refresh()
+        elif kind == "button":     # tracked on every page, so a release is never missed
+            act = self.hw.button_action(e[1])
+            # Any press skips the startup animation, and still does its job. Turning the knob doesn't skip
+            # it, because pushing the knob can easily turn it a notch too.
+            if e[2] and act not in ("brt_up", "brt_down"):
+                self._stop_animation(f"skipped by {act or f'button {e[1] + 1}'}")
+            if act:
+                (self.held.add if e[2] else self.held.discard)(act)
+            # the knob push is the on/off switch, except while mapping buttons: then it's one more button
+            if e[2] and (act != "brt_push" or self.page.exclusive) and self._wake(act):
+                return
+        if kind == "connected":
+            joy = self.hw.mfd
+            vid, pid = vidpid(joy)
+            log.info("MFD connected: %r %04X:%04X", joy.get_name(), vid, pid)
+            held = [b + 1 for b in range(joy.get_numbuttons()) if joy.get_button(b)]
+            axes = [round(joy.get_axis(a), 3) for a in range(joy.get_numaxes())]
+            log.info("  buttons held now: %s  axes: %s", held, axes)
+            self.popup_text("MFD CONNECTED")
+            if not self.cfg["controls"]["mapped"] and not self._map_autostarted:
+                self._map_autostarted = True
+                self.goto("MAP")
+            else:
+                self.sync_held()
+            return
+        if kind == "disconnected":
+            self.popup_text("MFD DISCONNECTED")
+            if self.page.name == "MAP" and not self.page.done:
+                self.goto(self.profile_cfg(self.profile)["home"])
+            return
+        page = self.page
+        if page.raw_input:
+            page.on_raw(e)
+        if page.exclusive or page is not self.page:
+            return
+        if kind == "button":
+            act = self.hw.button_action(e[1])
+            if act:
+                self.do_action(act, e[2])
+        elif kind == "axis":
+            m = self.hw.axis_mapping(e[1])
+            if m and m.get("action") == "brightness":
+                self.set_brt_axis(e[2], m)
+
+    def do_action(self, act, down, quiet=False):
+        if act.startswith("osb") or act.startswith("inner"):
+            if down:
+                try:
+                    if act.startswith("osb"):
+                        self.press_osb(int(act[3:]))
+                    else:
+                        self.press_inner(int(act[5:]))
+                except ValueError:
+                    pass
+        elif act in ("brt_up", "brt_down"):
+            if down:
+                self.knob_turn(+1 if act == "brt_up" else -1)
+        elif act == "power_off":
+            self.off_switch = down
+        elif act == "brt_push":
+            # The real MFD turns fully off on every page. A preview can't: on always-lit pages (TEST) you
+            # couldn't see it was off, and it would only look switched off after leaving the page.
+            if down and (self.hardware or not self.page.force_on):
+                self.power.toggle(self.clock())
+        elif act in ("mode_day", "mode_ngt"):
+            if down:
+                step = +1 if act == "mode_day" else -1
+                self.step_lights(step)
+                self._light_repeat = [act, step, self.t + LIGHT_HOLD_S]
+        elif act.startswith("profile_"):
+            if down:
+                self.set_profile(int(act[-1]), quiet)
+            elif "profile_2" not in self.hw.mapped_actions() and not (
+                    self.hw.action_held("profile_1") or self.hw.action_held("profile_3")):
+                self.set_profile(2, quiet)  # centre position has no button of its own
+        elif act in ("cont_up", "cont_down"):
+            if down:
+                self.step_glow(+1 if act == "cont_up" else -1)
+        elif down:
+            self.popup_text(act.upper().replace("_", " "), 0.8)  # spare (SYM/GAIN) for now
+
+    def sync_held(self):
+        """Apply the current position of latching switches (on connect / after mapping)."""
+        hw = self.hw
+        if not hw.mfd:
+            return
+        mapped = hw.mapped_actions()
+        for act in sorted(HELD_ACTIONS & mapped):
+            if hw.action_held(act):
+                self.do_action(act, True, quiet=True)
+        self.off_switch = hw.action_held("power_off")
+        if ({"profile_1", "profile_3"} & mapped and "profile_2" not in mapped
+                and not hw.action_held("profile_1") and not hw.action_held("profile_3")):
+            self.set_profile(2, quiet=True)
+        for k, m in self.cfg["controls"]["axes"].items():
+            try:
+                a = int(k) - 1
+            except ValueError:
+                continue
+            if m.get("action") == "brightness" and a < hw.mfd.get_numaxes():
+                self.set_brt_axis(hw.mfd.get_axis(a), m, quiet=True)
+
+    def on_key(self, key):
+        """Keyboard shortcuts (window preview, or whenever the window has focus)."""
+        if key == pygame.K_ESCAPE:
+            if self.page.name == "MAP":
+                self.goto(self.profile_cfg(self.profile)["home"])
+            elif self.window_mode:
+                self.quit()
+            return
+        if self.page.exclusive:
+            return
+        if key in (pygame.K_1, pygame.K_2, pygame.K_3):
+            self.set_profile(key - pygame.K_0)
+        elif key == pygame.K_n:
+            self.step_lights(-1)
+        elif key == pygame.K_d:
+            self.step_lights(+1)
+        elif key in (pygame.K_UP, pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
+            self.step_brt(+1)
+        elif key in (pygame.K_DOWN, pygame.K_MINUS, pygame.K_KP_MINUS):
+            self.step_brt(-1)
+        elif key == pygame.K_o:
+            self.off_switch = not self.off_switch
+        elif key == pygame.K_m:
+            self.goto("MAP")
+        elif key == pygame.K_t:
+            self.goto("TEST")
+        elif key == pygame.K_c:
+            self.goto("CAL")
+        elif key == pygame.K_b:
+            self.play_startup()
+
+    def on_click(self, pos):
+        """Clicking next to a label presses that OSB (handy in the window preview)."""
+        if self.page.exclusive or not (self.display_on or self.page.force_on):
+            return
+        sw, sh = self.screen.get_size()
+        px, py = pos[0] * self.panel_size[0] / sw, pos[1] * self.panel_size[1] / sh
+        vx, vy, S = self.viewport()
+        lx, ly = px - vx, py - vy
+        lay = self.osb_layout()
+        for n in range(1, 21):
+            if osb_hit(n, S, lay).collidepoint(lx, ly):
+                self.press_osb(n)
+                return
+
+    # ---- loop -----------------------------------------------------------------
+    def run(self):
+        clock = pygame.time.Clock()
+        fps = max(5, int(self.cfg["display"]["fps"]))
+        while self.running:
+            on = self.display_on or self.page.force_on
+            dt = clock.tick(ANIMATION_FPS if self.crt.active else fps if on else 10) / 1000.0
+            for ev in pygame.event.get():
+                self.handle_event(ev)
+            self.update(dt)
+            self.render()
+
+    def update(self, dt):
+        self.t += dt
+        for e in self.hw.poll():
+            self.on_input(e)
+        self._update_power()
+        self._send_off_again()
+        if self._light_repeat is not None:
+            act, step, when = self._light_repeat
+            if act not in self.held:
+                self._light_repeat = None
+            elif self.t >= when:
+                self.step_lights(step)
+                self._light_repeat[2] = self.t + LIGHT_REPEAT_S
+        self.tel.update(dt)
+        self.page.update(dt)
+        self._update_alerts()
+        if self.crt.active:
+            self.crt.update(dt, self.mfd_screen is None or self.mfd_screen.lit)
+            if not self.crt.active:
+                log.info("startup animation finished")
+        if self._dirty_at is not None and self.t - self._dirty_at > 2.0:
+            self.save_state()
+        if self.t >= self._next_mon_check:
+            self._next_mon_check = self.t + MONITOR_CHECK_S
+            self.check_monitor()
+
+    def mark_dirty(self):
+        self._dirty_at = self.t
+
+    def save_state(self):
+        self._dirty_at = None
+        if self.args.snapshot:
+            return
+        state = {
+            "brt": round(self.brt, 3),
+            "glow": self.glow,
+            "lights": self.lights,
+            "profile": self.profile,
+            "profile_pages": {str(k): v for k, v in self.profile_pages.items()},
+        }
+        if self.backlight is not None:
+            state["backlight"] = self.backlight
+        save_state(state)
+
+    # ---- drawing --------------------------------------------------------------
+    def render(self):
+        panel = self.panel
+        panel.fill((0, 0, 0))
+        vx, vy, S = self.viewport()
+        if self.show_hidden_area:
+            self._draw_hidden(panel, vx, vy, S)
+        if self.display_on or self.page.force_on:
+            alert = self._alert_color()
+            if not self.crt.active:
+                panel.blit(self._draw_page(S, alert), (vx, vy))
+            else:
+                area = pygame.Rect(vx, vy, S, S)
+                page = self._draw_page(S) if self.crt.shows_page else None
+                self.crt.draw(panel, area, page, self.paint.color("fg"), self.intensity())
+                if alert:
+                    self._draw_alert_on_top(panel.subsurface(area), alert)
+        if panel is not self.screen:
+            self.screen.blit(pygame.transform.smoothscale(panel, self.screen.get_size()), (0, 0))
+        pygame.display.flip()
+
+    @property
+    def alerting(self):
+        """A HIT or missile alert is up. Nothing is white then, so nothing competes with it."""
+        return self.t < self.hit_until or self.misl_alert
+
+    def _mix_white(self):
+        """Work out "prompt" (thin parts) and "prompt_fill" (filled boxes) for the current glow."""
+        for name, boost in WHITE_GLOW.items():
+            k = 1 + boost * self.glow
+            self.paint.colors[name] = tuple(round(c / k) for c in self.cfg["colors"]["prompt"])
+
+    def _draw_page(self, S, alert=None):
+        """The finished page (glow and brightness included) for the visible square, with the alert frame
+        around it if a color is given."""
+        if self.sym is None or self.sym.get_width() != S:
+            self.sym = pygame.Surface((S, S), 0, 32)
+        sym = self.sym
+        sym.fill((0, 0, 0))
+        self.paint.scale = S / BASE
+        self._mix_white()
+        self.soft_areas.clear()
+        self.page.draw(sym)
+        self._draw_frame(sym, S)
+        if alert:
+            self._draw_alert_frame(sym, S, alert)
+        apply_glow(sym, self.glow)
+        if alert:
+            self._clear_frame_gaps(sym, S)
+        for rect, level in self.soft_areas:
+            m = round(255 * level)
+            sym.fill((m, m, m), rect, special_flags=pygame.BLEND_MULT)
+        self._draw_popup(sym, S)
+        self._dim_to_brightness(sym)
+        return sym
+
+    def _dim_to_brightness(self, surf):
+        f = self.intensity()
+        if f < 0.995:
+            m = max(0, min(255, int(255 * f)))
+            surf.fill((m, m, m), special_flags=pygame.BLEND_MULT)
+
+    def _draw_alert_on_top(self, target, color):
+        """The alert frame by itself, over the startup animation, so neither one hides the other."""
+        S = target.get_width()
+        frame = pygame.Surface((S, S), 0, 32)
+        self._draw_alert_frame(frame, S, color)
+        apply_glow(frame, self.glow)
+        self._clear_frame_gaps(frame, S)
+        self._dim_to_brightness(frame)
+        self._ring(target, S, 0, FRAME_PX, (0, 0, 0))
+        target.blit(frame, (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+
+    def soften(self, rect, level):
+        """Dim part of the page this frame, after the glow is added. A darker color isn't enough on
+        its own, because the glow can bring it back to full brightness."""
+        self.soft_areas.append((pygame.Rect(rect), level))
+
+    def _draw_frame(self, sym, S):
+        p = self.paint
+        osb = self.cfg["osb"]
+        lay, inset, fs = self.osb_layout(), osb["inset"] * S / BASE, osb["font_size"]
+        labels = dict(self.page.labels())
+        if self.page.menu_button and 18 not in labels:
+            labels[18] = "MENU"
+        inner = dict(self.page.inner_labels())
+        misl_lift = 0
+        if self._misl_button():
+            inner[MISL_CLEAR_INNER] = ("MISL\nCLR", True, "missile")
+            if 19 in labels or 20 in labels:   # too tight between them: raise it, with a longer line
+                misl_lift = p.px(72)
+        slider = self.page.slider_parts(S)
+        osb10 = None   # right edge of the top-right label (when filled), so the clock can avoid it
+        for where, edge, labs, flash_state in (
+                (osb_anchor, osb_edge_point, labels, self.osb_flash),
+                (inner_anchor, inner_edge_point, inner, self.inner_flash)):
+            for n, lab in labs.items():
+                text, boxed, color = norm_label(lab)
+                x, y, anchor = where(n, S, lay, inset)
+                lift = misl_lift if where is inner_anchor and n == MISL_CLEAR_INNER else 0
+                y -= lift
+                black = where is inner_anchor
+                ex, ey, side = edge(n, S, lay)
+                thin = "prompt" if color == "prompt_fill" else color
+                tick = p.dim_of(color) if black and p.is_normal(color) else p.color(thin)
+                part = slider.get(f"i{n}" if black else n)
+                if part == "middle":
+                    x += styles.INWARD[side][0] * p.px(styles.SLIDER_SHIFT)
+                look = self.page.symbol_style(f"i{n}" if black else n) if text in ("+", "-") else None
+                if look == "words":
+                    text, look = "INC" if text == "+" else "DEC", None
+                bent = look == "bent_arrows" and side in "LR"
+                if lift:     # raised label: a line from the edge of the screen up to it
+                    pygame.draw.line(sym, tick, (ex, ey), (ex, ey - (inset - p.px(8) + lift)), p.px(3))
+                elif self.page.osb_ticks and inset >= p.px(22) and not bent and part != "end":
+                    if self.style["marks"] == "upright" and self.style["black_marks"] == "12":
+                        self._draw_mark(sym, ex, ey, side, black, tick)
+                    else:
+                        styles.draw_mark(p, sym, ex, ey, side, black, tick, inset, text, self.style)
+                if side in "LR" and text not in ("+", "-"):
+                    y -= p.cap_shift(p.px(fs))      # centre the capitals on the mark
+                # lit buttons are filled solid (like a backlit switch); a press flips it briefly
+                flash = flash_state[0] == n and self.t - flash_state[1] < 0.15
+                if boxed == flash:
+                    color = thin            # just the text, no box
+                if bent:
+                    styles.draw_bent_arrow(p, sym, text, ex, ey, side, inset, color, tick, boxed != flash)
+                elif look == "hollow_arrows":
+                    p.symbol(sym, text, (x, y), color=color, anchor=anchor, inverse=boxed != flash)
+                elif look is not None:
+                    p.symbol(sym, text, (x, y), color=color, anchor=anchor, inverse=boxed != flash, style=look)
+                else:
+                    p.text(sym, text, (x, y), size=fs, color=color, anchor=anchor, inverse=boxed != flash)
+                if where is osb_anchor and n == 10:
+                    osb10 = x + p.measure(text, fs)[0] / 2 + p.px(6)
+
+        c, cs = S * 0.033, 24  # corner inset (clear of the 20 px alert frame) and text size
+        if self.hw.mfd is None and not self.args.snapshot:
+            p.text(sym, "NO MFD", (c, S - c), size=cs, anchor="bottomleft", color="warn")
+        elif self.tel.source != "TLM":      # live telemetry is the normal case: only show when it isn't
+            p.text(sym, self.tel.source, (c, S - c), size=cs, anchor="bottomleft", color="dim")
+        if self.cfg["display"].get("clock") == "24h":
+            clock = time.strftime("%H:%M")
+        else:
+            clock = time.strftime("%I:%M %p").lstrip("0")
+        # the clock is the widest corner item: if it doesn't fit next to an OSB 10 label it leaves
+        # off AM/PM, and then gets smaller if it has to
+        clock_size = cs
+        if osb10 is not None:
+            room = S - c - p.px(4) - osb10 - p.px(4)
+            if p.measure(clock, cs)[0] > room:
+                clock = clock.split(" ")[0]
+            while clock_size > 16 and p.measure(clock, clock_size)[0] > room:
+                clock_size -= 2
+        p.text(sym, clock, (S - c, c), size=clock_size, anchor="topright", color="dim")
+
+    @property
+    def popup_showing(self):
+        return self.popup is not None and self.t < self.popup[2] and not self.page.prompting
+
+    @staticmethod
+    def popup_rect(S):
+        left, top, right, bottom = (round(S * v) for v in POPUP_AREA)
+        return pygame.Rect(left, top, right - left, bottom - top)
+
+    def _draw_popup(self, sym, S):
+        """Brightness, lights, contrast and short messages, on a solid panel. It's drawn on its own and added
+        after the page's glow and dimming, so nothing shows through it and no part of it gets dimmed."""
+        menu = self.page.menu
+        if menu is None and not self.popup_showing:
+            return
+        p, area = self.paint, self.popup_rect(S)
+        panel = pygame.Surface(area.size, 0, 32)
+        border = panel.get_rect().inflate(-2 * p.px(5), -2 * p.px(5))      # leaves a black gap around it
+        p.tile(panel, border, w=3)
+        inside = border.inflate(-2 * p.px(18), -2 * p.px(11))
+        kind, text, _ = self.popup if menu is None else ("menu", None, None)
+        size = 30
+        if kind == "menu":
+            self._draw_menu(panel, inside, *menu)
+        elif kind == "text":
+            size = 34
+            while size > 16 and (p.measure(text, size)[0] > inside.w or p.measure(text, size)[1] > inside.h):
+                size -= 1
+            p.text(panel, text, (inside.centerx, inside.centery - p.cap_shift(p.px(size))), size=size)
+        else:
+            if kind == "brt":
+                label, level = "BRT", self.brt
+            elif kind == "lights":
+                label, level = "LIGHTS", self.lights / 100
+            else:  # "cont"
+                label, level = "CONT", self.glow / GLOW_MAX
+            value = "OFF" if kind == "lights" and not self.lights else f"{round(level * 100)}%"
+            bar = pygame.Rect(inside.x, 0, inside.w, p.px(22))
+            bar.bottom = inside.bottom
+            y = (inside.top + bar.top - p.px(6)) // 2 - p.cap_shift(p.px(size))
+            p.text(panel, label, (inside.left, y), size=size, anchor="midleft")
+            p.text(panel, value, (inside.right, y), size=size, anchor="midright")
+            p.rect(panel, bar, w=2)
+            fill = bar.inflate(-2 * p.px(4), -2 * p.px(4))
+            fill.w = round(fill.w * max(0.0, min(1.0, level)))
+            if fill.w:
+                p.rect(panel, fill, w=0)
+        apply_glow(panel, self.glow)
+        sym.blit(panel, area)
+
+    def _draw_menu(self, panel, inside, title, options, selected, left):
+        """A row of choices on the popup panel, the selected one filled in, over a bar that runs down to
+        when it's used."""
+        p = self.paint
+        fill, thin = ("fg", "fg") if self.alerting else ("prompt_fill", "prompt")
+        bar = pygame.Rect(inside.x, 0, inside.w, p.px(6))
+        bar.bottom = inside.bottom + p.px(3)
+        top = inside.top - p.px(3)
+        box_h = bar.top - p.px(8) - top
+        box_w, gap = p.px(48), p.px(8)
+        y = top + box_h // 2
+        x = inside.right - len(options) * box_w - (len(options) - 1) * gap
+        size = 28
+        while size > 14 and p.measure(title, size)[0] > x - inside.left - p.px(12):
+            size -= 1
+        p.text(panel, title, (inside.left, y - p.cap_shift(p.px(size))), size=size, anchor="midleft")
+        for i, option in enumerate(options):
+            box = pygame.Rect(x + i * (box_w + gap), top, box_w, box_h)
+            p.tile(panel, box, w=0 if i == selected else 2, color=fill if i == selected else "dim")
+            p.text(panel, option, (box.centerx, box.centery - p.cap_shift(p.px(30))), size=30,
+                   color=(0, 0, 0) if i == selected else "dim")
+        bar.w = round(bar.w * max(0.0, min(1.0, left)))
+        if bar.w:
+            p.rect(panel, bar, w=0, color=thin)
+
+    def _draw_mark(self, sym, ex, ey, side, black, color):
+        """Upright mark beside a button: "this is a button". It's taller, brighter and a bit wider for
+        green buttons than for black ones (on foot they're equally dim, so height tells them apart). A sideways line reads as part of the label ("-" became "- -")."""
+        p = self.paint
+        w, h = (p.px(4), p.px(BLACK_MARK_PX)) if black else (p.px(5), p.px(MARK_PX))
+        if side == "L":        # the side marks sit on the group lines, mirrored left and right
+            left = round(ex) + p.px(EDGE_LINE_PX) - 1 - w // 2
+        elif side == "R":
+            left = round(ex) - p.px(EDGE_LINE_PX) - (w - 1 - w // 2)
+        else:
+            left = round(ex) - w // 2
+        if side == "T":
+            top = round(ey) + p.px(2)
+        elif side == "B":
+            top = round(ey) - p.px(2) - h
+        else:
+            top = round(ey) - h // 2
+        pygame.draw.rect(sym, color, (left, top, w, h))
+
+    def _alert_color(self):
+        """Colour of the alert frame right now, or None when there's no alert.
+        HIT: red, flickering fast. Missile: orange, pulsing slowly. Just the edge of the
+        screen, no flash of the whole display."""
+        if self.t < self.hit_until:
+            # black between flashes, so the button ticks underneath don't blink as well
+            return self.paint.color("alert") if (self.t * 4.0) % 1 < 0.6 else (0, 0, 0)
+        if self.misl_alert:
+            k = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(self.t * 2 * math.pi * 1.2))
+            r, g, b = self.paint.color("missile")
+            return int(r * k), int(g * k), int(b * k)
+        return None
+
+    def _draw_alert_frame(self, sym, S, color):
+        """Solid band whose inner edge breaks up into dimmer and dimmer lines, on black."""
+        self._ring(sym, S, 0, FRAME_PX, (0, 0, 0))
+        for offset, width, level in FRAME_BANDS:
+            self._ring(sym, S, offset, width, tuple(int(c * level) for c in color[:3]))
+
+    def _clear_frame_gaps(self, sym, S):
+        """The glow bleeds into the gaps between the lines; make them black again."""
+        for (offset, width, _), (following, _, _) in zip(FRAME_BANDS, FRAME_BANDS[1:]):
+            self._ring(sym, S, offset + width, following - offset - width, (0, 0, 0))
+
+    @staticmethod
+    def _ring(sym, S, offset, width, color):
+        o, w = round(offset * S / BASE), max(1, round(width * S / BASE))
+        pygame.draw.rect(sym, color, (o, o, S - 2 * o, S - 2 * o), w)
+
+    def _draw_hidden(self, panel, vx, vy, S):
+        pw, ph = self.panel_size
+        col = (22, 22, 22)
+        if vy > 0:
+            pygame.draw.rect(panel, col, (0, 0, pw, vy))
+            self.hint_paint.text(panel, "HIDDEN BEHIND THE MFD BEZEL\n(WINDOW PREVIEW ONLY)", (pw / 2, vy / 2), size=18)
+        if vy + S < ph:
+            pygame.draw.rect(panel, col, (0, vy + S, pw, ph - vy - S))
+        if vx > 0:
+            pygame.draw.rect(panel, col, (0, vy, vx, S))
+        if vx + S < pw:
+            pygame.draw.rect(panel, col, (vx + S, vy, pw - vx - S, S))
+
+    # ---- tools ----------------------------------------------------------------
+    def snapshot(self, out_dir):
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        for name in ("MENU", "HSI", "SYS", "SHIP", "TEST", "CAL", "MAP"):
+            self.brt, self.popup = 1.0, None
+            self.goto(name, remember=False)
+            for _ in range(5):
+                self.update(0.3)
+            if name == "HSI":
+                self.popup_brt()
+            self.render()
+            path = out / f"{name.lower()}.png"
+            pygame.image.save(self.panel, str(path))
+            print(path)
+
+    def shutdown(self):
+        self.keys.close()     # never leave a key down in the game
+        if self._dirty_at is not None:
+            self.save_state()
+        if self.game_watch is not None:
+            self.game_watch.close()
+        if self.mfd_lights is not None:
+            self.mfd_lights.close(percent_to_level(self.lights) if self.restore_on_exit else None)
+        if self.mfd_screen is not None:
+            if self.restore_on_exit:
+                if not self.mfd_screen.close(on=True, backlight=self.backlight):
+                    log.warning("couldn't confirm the MFD screen is on - if it's dark, run screen-on.bat")
+            else:
+                self.mfd_screen.close(timeout=1.0)
+        if self.tray is not None:
+            self.tray.close()
+        pygame.quit()
+
+
+# ---------------------------------------------------------------------------
+def list_devices():
+    print("Monitors:")
+    for m in winmon.list_monitors():
+        print("  ", m)
+    pygame.joystick.init()
+    print("Game controllers:")
+    for i in range(pygame.joystick.get_count()):
+        j = pygame.joystick.Joystick(i)
+        vid, pid = vidpid(j)
+        print(f"   {j.get_name()!r}  {vid:04X}:{pid:04X}  buttons={j.get_numbuttons()} axes={j.get_numaxes()}")
+    if pygame.joystick.get_count() == 0:
+        print("   (none)")
+
+
+def setup_logging(verbose, logfile):
+    handlers = [logging.FileHandler(ROOT / logfile, mode="w", encoding="utf-8")] if logfile else []
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler())
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="scmfd", description="Star Citizen display for the WINCTRL CarrierAce MFD")
+    ap.add_argument("--window", action="store_true", help="run in a normal window on the main monitor (testing)")
+    ap.add_argument("--map", action="store_true", help="start with the button-mapping wizard")
+    ap.add_argument("--list", action="store_true", help="list monitors and game controllers, then exit")
+    ap.add_argument("--snapshot", metavar="DIR", help="render each page to a PNG in DIR, then exit")
+    ap.add_argument("--background", action="store_true",
+                    help="start in the tray, with the screen off until it's needed (used to start with Windows)")
+    ap.add_argument("-v", "--verbose", action="store_true", help="log every button press")
+    args = ap.parse_args(argv)
+
+    winmon.set_dpi_aware()
+    if args.list:
+        list_devices()
+        return
+    fullscreen = not (args.window or args.snapshot)
+    setup_logging(args.verbose, "scmfd.log" if fullscreen else None if args.snapshot else "scmfd-window.log")
+    log.info("SC MFD %s starting (pygame-ce %s)", __version__, pygame.version.ver)
+    if args.snapshot:
+        os.environ["SDL_VIDEODRIVER"] = "dummy"
+    elif fullscreen:
+        if not winmon.single_instance("SCMFD_single_instance"):
+            log.info("already running - run stop.bat first (run.bat does this for you)")
+            return
+        PID_PATH.write_text(str(os.getpid()))
+
+    app = App(args)
+    try:
+        app.start()
+        if args.snapshot:
+            app.snapshot(args.snapshot)
+        else:
+            app.run()
+    except Exception:
+        log.exception("crashed")
+        raise
+    finally:
+        app.shutdown()
+        if fullscreen:
+            PID_PATH.unlink(missing_ok=True)
+        log.info("stopped")

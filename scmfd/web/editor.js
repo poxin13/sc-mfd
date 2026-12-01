@@ -1,0 +1,1038 @@
+// The panel editor's page. Every change goes to the editor (editor.py), which checks it and draws the live preview.
+// All text is added with textContent, never as HTML, because labels can contain anything.
+
+const $ = (id) => document.getElementById(id);
+const SIDES = { L: "Left side", T: "Top row", R: "Right side", B: "Bottom row" };
+const FIXED = {
+  18: ["MENU", "MENU is always here, so you can always leave a panel."],
+  i16: ["MISL CLR", "This button only appears during a missile warning. It clears the warning, and never does anything else."],
+};
+
+// The key is in the address only until the page has read it.
+if (location.hash.length > 1) {
+  sessionStorage.setItem("key", location.hash.slice(1));
+  history.replaceState(null, "", location.pathname);
+}
+const KEY = sessionStorage.getItem("key") || "";
+
+let info = {};            // things that don't change
+let panel = null;         // the panel as it is on this page
+let rev = 0;              // the editor's version of it
+let now = {};             // the rest of the editor's last reply: notes, labels and so on
+let status = {};          // what the preview is doing
+let tab = "button";
+let selected = "11";
+let mode = "edit";
+let problem = null;       // {error, where}: why the last change wasn't used
+let chooserOpen = {};     // key fields whose list is open
+let stopRecording = null;
+
+// ---- talking to the editor ----------------------------------------------------------
+class Refused extends Error {
+  constructor(code, reply) {
+    super(reply.error || "Something went wrong.");
+    this.code = code;
+    this.reply = reply;
+  }
+}
+
+async function ask(path, data) {
+  const options = { headers: { "X-Editor-Key": KEY } };
+  if (data !== undefined) {
+    options.method = "POST";
+    options.headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(data);
+  }
+  const reply = await fetch(path, options);
+  if (!reply.ok) throw new Refused(reply.status, await reply.json().catch(() => ({})));
+  return reply;
+}
+
+const get = async (path) => (await ask(path)).json();
+const post = async (path, data = {}) => (await ask(path, data)).json();
+
+function report(e) {
+  if (e instanceof Refused) toast(e.message);      // anything else means the editor has closed, which watch() notices
+  else if (!(e instanceof TypeError)) console.error(e);
+}
+
+// Changes go one at a time. If you're faster than the editor, only your newest change is sent.
+let sending = null;
+let waiting = null;
+
+function change(edit, merge = null) {
+  const next = structuredClone(panel);
+  edit(next);
+  panel = next;
+  waiting = { merge };
+  sending ??= sendChanges().finally(() => { sending = null; });
+  return sending;
+}
+
+async function sendChanges() {
+  while (waiting) {
+    const { merge } = waiting;
+    waiting = null;
+    try {
+      const reply = await post("/api/panel", { rev, panel, merge });
+      problem = null;
+      use(reply, waiting !== null);
+    } catch (e) {
+      if (e instanceof Refused && e.code === 422) {
+        problem = e.reply;
+        showProblem();
+      } else if (e instanceof Refused && e.code === 409) {
+        waiting = null;
+        toast(e.message);
+        await loadChanges();
+      } else {
+        report(e);
+      }
+    }
+  }
+}
+
+async function loadChanges() {
+  const reply = await get("/api/state");
+  problem = null;
+  use(reply);
+  draw();
+}
+
+/** Use the editor's reply. If there's a newer change here, keep this page's panel. */
+function use(reply, newerHere = false) {
+  rev = reply.rev;
+  if (!newerHere) panel = reply.panel;
+  now = reply;
+  showAround();
+}
+
+async function command(path, data = {}) {
+  stopRecording?.();
+  if (sending) await sending;
+  if (path === "/api/save" && problem) {
+    toast(`Fix this first: ${problem.error}`);
+    return false;
+  }
+  if (path === "/api/undo" && problem) {       // the last change was never used, so just drop it
+    await loadChanges().catch(report);
+    return true;
+  }
+  try {
+    const reply = await post(path, { rev, ...data });
+    problem = null;
+    use(reply);
+    draw();
+    return true;
+  } catch (e) {
+    if (e instanceof Refused && e.code === 409) {
+      toast(e.message);
+      await loadChanges().catch(report);
+    } else {
+      report(e);
+    }
+    return false;
+  }
+}
+
+// ---- live preview --------------------------------------------------------------------
+const canvas = $("screen");
+const brush = canvas.getContext("2d");
+const visible = () => new Promise((done) => {
+  const check = () => {
+    if (document.hidden) return;
+    document.removeEventListener("visibilitychange", check);
+    done();
+  };
+  document.addEventListener("visibilitychange", check);
+  check();
+});
+const pause = (ms) => new Promise((done) => { setTimeout(done, ms); });
+
+async function watch() {
+  let after = -1;
+  let have = -1;
+  let failed = 0;
+  for (;;) {
+    await visible();
+    try {
+      const reply = await ask(`/api/frame?after=${after}&have=${have}`);
+      failed = 0;
+      $("stopped").hidden = true;
+      if (reply.status === 204) continue;
+      const pixels = await reply.arrayBuffer();
+      after = Number(reply.headers.get("X-No"));
+      if (pixels.byteLength) {
+        const size = Math.round(Math.sqrt(pixels.byteLength / 4));
+        if (canvas.width !== size) canvas.width = canvas.height = size;
+        brush.putImageData(new ImageData(new Uint8ClampedArray(pixels), size, size), 0, 0);
+        have = Number(reply.headers.get("X-Frame"));
+      }
+      status = JSON.parse(reply.headers.get("X-Status"));
+      showStatus();
+    } catch (e) {
+      if (e instanceof Refused && e.code === 403) {
+        stopped("Open the editor with edit.bat", "This page is from an earlier time, or wasn't opened by the editor.");
+        return;
+      }
+      failed += 1;
+      if (failed >= 3) $("stopped").hidden = false;
+      await pause(700);
+    }
+  }
+}
+
+function stopped(title, text) {
+  $("stopped-title").textContent = title;
+  $("stopped-text").textContent = text;
+  $("stopped").hidden = false;
+}
+
+// ---- building the page ------------------------------------------------------------------
+/** Make an element. Text is always added as text. */
+function el(tag, props = {}, ...children) {
+  const { data, on, role, ariaLabel, ...rest } = props;
+  const node = Object.assign(document.createElement(tag), rest);
+  if (role) node.setAttribute("role", role);
+  if (ariaLabel) node.setAttribute("aria-label", ariaLabel);
+  for (const [k, v] of Object.entries(data || {})) node.dataset[k] = v;
+  for (const [k, v] of Object.entries(on || {})) node.addEventListener(k, v);
+  node.append(...children.filter((c) => c !== null && c !== undefined && c !== false));
+  return node;
+}
+
+const button = (text, click, className = "") => el("button", { type: "button", className, on: { click } }, text);
+
+let lastId = 0;
+function field(name, control, hint = null) {
+  control.id ||= `field-${lastId += 1}`;
+  return el("div", { className: "field" }, el("label", { htmlFor: control.id }, name), control,
+    hint && el("p", { className: "hint" }, hint));
+}
+
+function select(options, value, pick, name) {
+  const node = el("select", { data: { name } });
+  for (const [key, text, group] of options) {
+    let parent = node;
+    if (group) {
+      parent = [...node.querySelectorAll("optgroup")].find((g) => g.label === group);
+      if (!parent) {
+        parent = el("optgroup", { label: group });
+        node.append(parent);
+      }
+    }
+    parent.append(el("option", { value: key }, text));
+  }
+  node.value = value;
+  node.addEventListener("change", () => pick(node.value));
+  return node;
+}
+
+const hex = (c) => `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+const rgb = (text) => [1, 3, 5].map((i) => parseInt(text.slice(i, i + 2), 16));
+const words = (b) => b.label.split(/\s+/).filter(Boolean).join(" ");
+const isArrow = (b) => b.label === "+" || b.label === "-";
+const titleOf = (key) => {
+  const b = panel.buttons[key];
+  if (FIXED[key]) return FIXED[key][0];
+  if (!b) return "empty";
+  return (isArrow(b) ? b.name : words(b)) || b.name || "no words";
+};
+/** The black buttons have no numbers, so they're named after the green ones beside them. */
+const shortName = (key) => {
+  if (!key.startsWith("i")) return key;
+  const n = Number(key.slice(1)) - 1;
+  const before = Math.floor(n / 4) * 5 + (n % 4) + 1;
+  return `${before}/${before + 1}`;
+};
+const keyTitle = (key) => `${key.startsWith("i") ? "Black button" : "Button"} ${shortName(key)}`;
+const prettyCombo = (combo) => {
+  const names = new Map([...info.modifiers, ...info.keys]);
+  return combo.split("+").map((k) => names.get(k) || k);
+};
+const presetOf = (id) => info.presets.find((p) => p.id === id);
+
+let toastTimer = 0;
+function toast(text, action = null) {
+  clearTimeout(toastTimer);
+  const box = $("toast");
+  box.replaceChildren(el("span", {}, text));
+  if (action) box.append(button(action[0], () => { box.hidden = true; action[1](); }, "plain"));
+  box.hidden = false;
+  toastTimer = setTimeout(() => { box.hidden = true; }, action ? 8000 : 5000);
+}
+
+// ---- the MFD ---------------------------------------------------------------------------
+const EDGE = 10.5;      // the same as --edge in editor.css
+const holding = new Map();      // pointer or keyboard key -> the button it's holding down
+
+function buildMfd() {
+  for (const [key, [x, y, side]] of Object.entries(info.places)) {
+    const at = (v) => EDGE + v * (100 - 2 * EDGE);
+    const black = key.startsWith("i");
+    const node = el("button", { type: "button", className: `key ${black ? "black" : "green"}`, data: { key } }, black ? "" : key);
+    const depth = EDGE / 2;
+    node.style.left = `${side === "L" ? depth : side === "R" ? 100 - depth : at(x)}%`;
+    node.style.top = `${side === "T" ? depth : side === "B" ? 100 - depth : at(y)}%`;
+    node.addEventListener("click", () => { if (mode === "edit") choose(key); });
+    node.addEventListener("pointerdown", (e) => {
+      if (mode !== "try" || e.button !== 0) return;
+      node.setPointerCapture(e.pointerId);
+      hold(`pointer ${e.pointerId}`, key);
+    });
+    for (const done of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      node.addEventListener(done, (e) => letGo(`pointer ${e.pointerId}`));
+    }
+    node.addEventListener("keydown", (e) => {
+      if (mode !== "try" || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      if (!e.repeat) hold(`key ${e.key}`, key);
+    });
+    node.addEventListener("keyup", (e) => letGo(`key ${e.key}`));
+    $("mfd").append(node);
+  }
+  $("glass").addEventListener("click", (e) => {
+    if (mode !== "edit") return;
+    const box = $("glass").getBoundingClientRect();
+    const px = (e.clientX - box.left) / box.width;
+    const py = (e.clientY - box.top) / box.height;
+    let best = null;
+    for (const [key, [x, y, w, h]] of Object.entries(now.labels)) {
+      const dx = Math.max(x - px, 0, px - x - w);
+      const dy = Math.max(y - py, 0, py - y - h);
+      const far = Math.hypot(dx, dy);
+      if (far < 0.025 && (!best || far < best[0])) best = [far, key];
+    }
+    if (best) choose(best[1]);
+  });
+  window.addEventListener("blur", () => { for (const id of [...holding.keys()]) letGo(id); });
+}
+
+// Presses are sent in order, so a quick tap can never arrive as "released, pressed".
+let pressing = Promise.resolve();
+function sendPress(key, down) {
+  pressing = pressing.then(() => post("/api/press", { button: key, down })).catch(report);
+}
+
+function hold(id, key) {
+  if (holding.has(id)) return;
+  holding.set(id, key);
+  sendPress(key, true);
+  showKeys();
+}
+
+function letGo(id) {
+  const key = holding.get(id);
+  if (key === undefined) return;
+  holding.delete(id);
+  sendPress(key, false);
+  showKeys();
+}
+
+function choose(key) {
+  stopRecording?.();
+  selected = key;
+  tab = "button";
+  draw();
+}
+
+function setMode(next) {
+  stopRecording?.();
+  for (const id of [...holding.keys()]) letGo(id);
+  mode = next;
+  if (mode === "try" && status.playing) post("/api/show", { situation: "flying" }).catch(report);
+  draw();
+}
+
+function showKeys() {
+  const down = new Set([...holding.values(), ...(status.down || [])]);
+  const noted = new Set((now.notes || []).map((n) => n.where));
+  for (const node of $("mfd").querySelectorAll(".key")) {
+    const { key } = node.dataset;
+    const fixed = key in FIXED;
+    const picked = mode === "edit" && tab === "button" && key === selected;
+    node.setAttribute("aria-pressed", mode === "edit" ? String(picked) : String(down.has(key)));
+    node.classList.toggle("empty", !fixed && !panel.buttons[key]);
+    node.classList.toggle("fixed", fixed);
+    node.classList.toggle("down", down.has(key));
+    node.classList.toggle("noted", mode === "edit" && noted.has(`button ${key}`));
+    const name = `${keyTitle(key)}: ${titleOf(key)}`;
+    node.title = name;
+    node.setAttribute("aria-label", mode === "try" ? `Press ${name}` : name);
+  }
+  const box = mode === "edit" && tab === "button" ? now.labels?.[selected] : null;
+  const outline = $("outline");
+  outline.hidden = !box;
+  if (box) {
+    const [x, y, w, h] = box.map((v) => v * 100);
+    outline.style.left = `${x - 0.7}%`;
+    outline.style.top = `${y - 0.7}%`;
+    outline.style.width = `${w + 1.4}%`;
+    outline.style.height = `${h + 1.4}%`;
+  }
+}
+
+// ---- situations and messages ---------------------------------------------------------------
+function buildSituations() {
+  for (const [id, title] of Object.entries(info.situations)) {
+    $("situations").append(el("button", {
+      type: "button", data: { id }, on: { click: () => post("/api/show", { situation: id }).catch(report) },
+    }, title));
+  }
+}
+
+let shownText = null;
+let shownSent = -1;
+function showStatus() {
+  const name = status.demo ? `${keyTitle(status.demo)}: ${titleOf(status.demo)}` : info.situations[status.situation];
+  const text = status.text ? `${name}. ${status.text}` : name;
+  if (text !== shownText) {
+    shownText = text;
+    $("playing").textContent = text;
+  }
+  for (const node of $("situations").children) {
+    node.setAttribute("aria-pressed", String(!status.demo && node.dataset.id === status.situation));
+  }
+  const demo = $("pane").querySelector('[data-name="demo"]');
+  if (demo) demo.textContent = status.demo === selected ? "Stop" : "Show it";
+  if (mode === "try" && status.sent_count !== shownSent) showSent();
+  showKeys();
+}
+
+function showAround() {
+  const { unsaved, can_undo: canUndo, can_redo: canRedo, notes } = now;
+  $("saved").textContent = unsaved ? "Not saved yet" : "Saved";
+  $("saved").classList.toggle("unsaved", unsaved);
+  $("save").disabled = $("discard").disabled = !unsaved && !problem;
+  $("undo").disabled = !canUndo && !problem;
+  $("redo").disabled = !canRedo;
+  for (const node of $("situations").children) {
+    const missing = !now.can_show.includes(node.dataset.id);
+    node.disabled = missing;
+    node.title = missing ? "This needs a matching button with a key" : "";
+  }
+  $("notes").hidden = !notes.length;
+  $("notes-title").textContent = `${notes.length} thing${notes.length === 1 ? "" : "s"} to check`;
+  $("notes-list").replaceChildren(...notes.map((n) => el("li", {}, button(n.text, () => goTo(n.where)))));
+  showKeys();
+  showProblem();
+  showButtonNotes();
+}
+
+function goTo(where) {
+  const [kind, name] = where.split(" ");
+  if (mode === "try") setMode("edit");
+  if (kind === "button") return choose(name);
+  tab = { color: "colors", colors: "colors", groups: "groups", style: "style" }[kind] || tab;
+  return draw();
+}
+
+function showProblem() {
+  const line = $("pane").querySelector('[data-name="problem"]');
+  if (line) {
+    line.hidden = !problem;
+    line.textContent = problem ? `Not used yet: ${problem.error}.` : "";
+  }
+  $("save").disabled = $("discard").disabled = !now.unsaved && !problem;
+  $("undo").disabled = !now.can_undo && !problem;
+}
+
+function showButtonNotes() {
+  const box = $("pane").querySelector('[data-name="button-notes"]');
+  if (!box) return;
+  const mine = now.notes.filter((n) => n.where === `button ${selected}`);
+  box.hidden = !mine.length;
+  box.replaceChildren(...mine.map((n) => el("p", {}, n.text)));
+}
+
+// ---- the side panel ------------------------------------------------------------------------
+function draw() {
+  const pane = $("pane");
+  const active = pane.contains(document.activeElement) ? document.activeElement : null;
+  const focused = active?.dataset.name;
+  const typing = active?.matches('textarea, input[type="text"]') ? [active.selectionStart, active.selectionEnd] : null;
+  const scrolled = pane.dataset.shows === `${mode} ${tab} ${selected}` ? pane.scrollTop : 0;
+  document.body.classList.toggle("editing", mode === "edit");
+  $("mode-edit").setAttribute("aria-pressed", String(mode === "edit"));
+  $("mode-try").setAttribute("aria-pressed", String(mode === "try"));
+  $("tabs").hidden = mode === "try";
+  for (const node of $("tabs").children) {
+    const open = node.dataset.tab === tab;
+    node.setAttribute("aria-selected", String(open));
+    node.tabIndex = open ? 0 : -1;
+    if (open) pane.setAttribute("aria-labelledby", node.id);
+  }
+  const parts = mode === "try" ? tryPane() : { button: buttonPane, style: stylePane, colors: colorsPane, groups: groupsPane }[tab]();
+  pane.replaceChildren(...parts.filter(Boolean));
+  pane.dataset.shows = `${mode} ${tab} ${selected}`;
+  pane.scrollTop = scrolled;
+  if (focused) {
+    const again = pane.querySelector(`[data-name="${CSS.escape(focused)}"]`);
+    again?.focus({ preventScroll: true });
+    if (typing && again?.setSelectionRange) again.setSelectionRange(...typing);
+  }
+  shownSent = -1;
+  if (mode === "try") showSent();
+  showAround();
+}
+
+const problemLine = () => el("p", { className: "error", role: "alert", hidden: true, data: { name: "problem" } });
+
+// ---- one button
+const TYPES = [["press", "Press"], ["hold", "Tap or hold"], ["twice", "Press twice"], ["menu", "Menu"],
+  ["label", "Label only (the game reads this button)"]];
+
+function typeOf(b) {
+  if (b.in_game) return "label";
+  if (b.choices) return "menu";
+  if (b.hold) return "hold";
+  return b.confirm ? "twice" : "press";
+}
+
+function setType(b, type) {
+  const combo = b.choices ? b.choices[0] : b.keys || "";
+  for (const k of ["in_game", "choices", "hold", "confirm", "keys"]) delete b[k];
+  if (type === "menu") b.choices = [combo, ""];
+  else b.keys = type === "label" ? "" : combo;
+  if (type === "label") b.in_game = true;
+  if (type === "hold") b.hold = `HOLDING ${b.name || words(b)}`.slice(0, info.limits.name).trim();
+  if (type === "twice") b.confirm = true;
+}
+
+/** Change the selected button. If again is true, its settings are redrawn too. */
+function edit(fn, { merge = null, again = false } = {}) {
+  const key = selected;
+  change((p) => { if (p.buttons[key]) fn(p.buttons[key]); }, merge && `${key} ${merge}`);
+  if (again) draw();
+}
+
+function applyPreset(key, id) {
+  const preset = presetOf(id);
+  const before = panel.buttons[key];
+  const same = before?.preset === id;
+  const hadKeys = before && (before.choices || [before.keys]).some(Boolean);
+  change((p) => {
+    const b = { ...structuredClone(preset.button), preset: id };
+    if (!b.choices && !b.in_game) b.keys = "";
+    if (same) {                          // putting a preset back the way it was keeps its keys
+      if (b.choices && before.choices) b.choices = before.choices;
+      else if (!b.in_game && before.keys) b.keys = before.keys;
+    }
+    if (before?.color) b.color = before.color;
+    p.buttons[key] = b;
+  });
+  draw();
+  if (hadKeys && !same) toast(`The old keys were removed, so ${words(panel.buttons[key])} can't send them by mistake.`, ["Undo", () => command("/api/undo")]);
+}
+
+function buttonPane() {
+  const [, , side] = info.places[selected];
+  const head = el("div", { className: "head" }, el("h2", {}, keyTitle(selected)),
+    el("span", {}, SIDES[side]));
+  if (FIXED[selected]) return [head, el("p", { className: "tip" }, FIXED[selected][1])];
+  const b = panel.buttons[selected];
+  if (!b) return emptyPane(head);
+
+  const preset = b.preset ? presetOf(b.preset) : null;
+  const type = typeOf(b);
+  const locked = b.preset === "eject";
+  const label = el("textarea", {
+    rows: 2, value: b.label, className: "caps", spellcheck: false, data: { name: "label" },
+    on: {
+      input: (e) => {
+        const was = isArrow(panel.buttons[selected]);
+        const text = e.target.value.toUpperCase();
+        edit((x) => {
+          x.label = text;
+          if (!isArrow({ label: text.trim() })) delete x.symbol;
+        }, { merge: "label" });
+        if (was !== isArrow({ label: text.trim() })) draw();
+      },
+      change: (e) => { e.target.value = panel.buttons[selected]?.label ?? ""; },
+    },
+  });
+  const name = el("input", {
+    type: "text", value: b.name || "", className: "caps", spellcheck: false, maxLength: info.limits.name, data: { name: "name" },
+    on: { input: (e) => edit((x) => { x.name = e.target.value; }, { merge: "name" }) },
+  });
+
+  const parts = [head, problemLine(),
+    el("div", { className: "tip caution", hidden: true, data: { name: "button-notes" } }),
+    doesBox(b),
+    field("Words on the MFD", label, "Up to 3 lines of 12. Use just + or - for an arrow."),
+    field("Message when it's pressed", name),
+    field("Preset", select([["", "None (custom button)"], ...info.presets.map((p) => [p.id, p.title, p.group])], b.preset || "", (id) => {
+      if (id) applyPreset(selected, id);
+      else edit((x) => { delete x.preset; }, { again: true });
+    }, "preset")),
+    preset?.tip && el("p", { className: "tip" }, preset.tip),
+    field("Type", Object.assign(select(TYPES, type, (t) => edit((x) => setType(x, t), { again: true }), "type"), { disabled: locked }))];
+
+  if (type === "hold") {
+    parts.push(field("Message while it's held", el("input", {
+      type: "text", value: b.hold, className: "caps", spellcheck: false, maxLength: info.limits.name, data: { name: "hold" },
+      on: { input: (e) => { if (e.target.value.trim()) edit((x) => { x.hold = e.target.value; }, { merge: "hold" }); },
+        change: (e) => { e.target.value = panel.buttons[selected]?.hold ?? ""; } },
+    })));
+  }
+  if (type === "twice") {
+    parts.push(field("When it needs a second press", Object.assign(select(
+      [["always", "Every time"], ["off", "Only to turn something off"]], b.confirm === "off" ? "off" : "always",
+      (v) => edit((x) => { x.confirm = v === "off" ? "off" : true; }, { again: true }), "confirm"), { disabled: locked }),
+    b.confirm === "off" && !b.state ? "Without a status light, the MFD can't tell when it's on, so it always asks." : null));
+  }
+  if (type === "menu") {
+    parts.push(el("fieldset", { className: "field" }, el("legend", {}, "Choices, in order"),
+      ...b.choices.map((combo, i) => el("div", { className: "field" },
+        el("div", { className: "row" }, el("span", {}, `${i + 1}`),
+          el("div", { className: "grow" }, keysField(`choice ${i}`, combo, `Keys for choice ${i + 1}`,
+            (v) => edit((x) => { x.choices[i] = v; }, { again: true }))),
+          b.choices.length > 2 && el("button", {
+            type: "button", className: "plain remove", ariaLabel: `Remove choice ${i + 1}`,
+            on: { click: () => edit((x) => { x.choices.splice(i, 1); }, { again: true }) },
+          }, "Remove")))),
+      b.choices.length < info.limits.choices
+        && el("div", {}, button("Add a choice", () => edit((x) => { x.choices.push(""); }, { again: true })))));
+  } else if (type !== "label") {
+    parts.push(el("div", { className: "field" }, el("span", { className: "name" }, "Keys"),
+      keysField("keys", b.keys, "Keys", (v) => edit((x) => { x.keys = v; }, { again: true }))));
+  }
+
+  parts.push(field("Status light", select([["", "None"], ...Object.entries(info.states).map(([k, s]) => [k, s.title])], b.state || "",
+    (v) => edit((x) => { if (v) x.state = v; else delete x.state; }, { again: true }), "state")));
+  if (isArrow(b)) {
+    parts.push(field("Arrow style", select([["", `Same as the panel (${info.styles.plus_minus[panel.style.plus_minus]})`],
+      ...Object.entries(info.styles.plus_minus)], b.symbol || "",
+    (v) => edit((x) => { if (v) x.symbol = v; else delete x.symbol; }), "symbol")));
+  }
+  const color = el("input", {
+    type: "color", value: hex(b.color || panel.colors.fg), ariaLabel: "This button's color", data: { name: "color" },
+    on: {
+      input: (e) => {
+        edit((x) => { x.color = rgb(e.target.value); }, { merge: "color" });
+        $("pane").querySelector('[data-name="own-color"]').hidden = false;
+      },
+    },
+  });
+  parts.push(el("div", { className: "field" }, el("span", { className: "name" }, "Color"),
+    el("div", { className: "row" }, color, el("span", { className: "grow hint" }, "Cautions and prompts keep their own colors."),
+      el("button", {
+        type: "button", className: "plain", hidden: !b.color, data: { name: "own-color" },
+        on: { click: () => edit((x) => { delete x.color; }, { again: true }) },
+      }, "Use main color"))));
+  parts.push(el("label", { className: "check" }, el("input", {
+    type: "checkbox", checked: Boolean(b.on_foot), data: { name: "on_foot" },
+    on: { change: (e) => edit((x) => { if (e.target.checked) x.on_foot = true; else delete x.on_foot; }, { again: true }) },
+  }), "Stays bright on foot"));
+  parts.push(el("hr"), el("div", {}, button("Remove this button", () => {
+    const key = selected;
+    const gone = titleOf(key);
+    change((p) => { delete p.buttons[key]; });
+    draw();
+    toast(`${gone} was removed.`, ["Undo", () => command("/api/undo")]);
+  }, "plain remove")));
+  return parts;
+}
+
+function doesBox(b) {
+  const list = [];
+  const type = typeOf(b);
+  const combos = b.choices || [b.keys];
+  const shown = (c) => prettyCombo(c).join(" + ");
+  if (type === "label") list.push("The MFD sends nothing. Star Citizen reads this button itself.");
+  else if (!combos.every(Boolean)) list.push(type === "menu" ? "Sends nothing until every choice has keys" : "Sends nothing until it has a key");
+  else if (type === "press") list.push(`One press sends ${shown(b.keys)}`);
+  else if (type === "hold") list.push(`A tap sends ${shown(b.keys)}. Keeping it pressed holds those keys down.`);
+  else if (type === "menu") {
+    list.push(`Opens a menu. Each press moves to the next of ${combos.length} choices.`,
+      "Only the one you stop on is sent");
+  } else if (b.confirm === "off") list.push(`Turning it off takes two presses, with a white prompt. Turning it on takes one. Sends ${shown(b.keys)}.`);
+  else list.push(`Two presses send ${shown(b.keys)}. After the first, it blinks red.`);
+  if (b.state) list.push(...info.states[b.state].does);
+  if (!b.on_foot) list.push("Dimmed on foot, but still works");
+  return el("div", { className: "does" },
+    el("div", { className: "row" }, el("strong", {}, "What it does"), el("button", {
+      type: "button", data: { name: "demo" },
+      on: { click: () => post("/api/show", status.demo === selected ? { situation: "flying" } : { button: selected }).catch(report) },
+    }, status.demo === selected ? "Stop" : "Show it")),
+    el("ul", {}, ...list.map((text) => el("li", {}, text))));
+}
+
+function emptyPane(head) {
+  const key = selected;
+  const groups = new Map();
+  for (const p of info.presets) groups.set(p.group, [...(groups.get(p.group) || []), p]);
+  const used = new Set(Object.values(panel.buttons).map((b) => b.preset));
+  return [head, problemLine(), el("p", {}, "This button is empty. Add a preset, or make your own."),
+    el("div", {}, button("Make a custom button", () => {
+      change((p) => { p.buttons[key] = { label: "NEW", keys: "" }; });
+      draw();
+      $("pane").querySelector('[data-name="label"]')?.select();
+    }, "main")),
+    el("div", { className: "presets" }, ...[...groups].map(([name, list]) => el("section", {}, el("h3", {}, name),
+      el("div", {}, ...list.map((p) => {
+        const node = button(p.title, () => applyPreset(key, p.id));
+        if (used.has(p.id)) node.title = "Already on this panel, but you can add another";
+        return node;
+      })))))];
+}
+
+// ---- keys
+const CODES = {
+  ControlLeft: "lctrl", ControlRight: "rctrl", ShiftLeft: "lshift", ShiftRight: "rshift", AltLeft: "lalt", AltRight: "ralt",
+  BracketLeft: "lbracket", BracketRight: "rbracket", Semicolon: "semicolon", Quote: "apostrophe", Comma: "comma",
+  Period: "period", Slash: "slash", Backslash: "backslash", Minus: "minus", Equal: "equals", Backquote: "grave",
+  Escape: "esc", Tab: "tab", Enter: "enter", Space: "space", Backspace: "backspace", CapsLock: "capslock",
+  Insert: "insert", Delete: "delete", Home: "home", End: "end", PageUp: "pageup", PageDown: "pagedown",
+  ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", NumpadAdd: "np_plus",
+  NumpadSubtract: "np_minus", NumpadMultiply: "np_multiply", NumpadDivide: "np_divide", NumpadDecimal: "np_period",
+  NumpadEnter: "np_enter",
+};
+
+function keyFor(code) {
+  if (CODES[code]) return CODES[code];
+  const found = /^(?:Key([A-Z])|Digit(\d)|Numpad(\d)|(F(?:[1-9]|1[0-2])))$/.exec(code);
+  if (!found) return null;
+  return found[1]?.toLowerCase() ?? found[2] ?? (found[3] !== undefined ? `np${found[3]}` : found[4].toLowerCase());
+}
+
+/** Record a key combo until a key is let go. done(combo), or done(null) if it was cancelled. */
+function record(done) {
+  stopRecording?.();
+  const pressed = [];
+  const stillDown = new Set();
+  let finished = false;
+  let ctrlAt = -1;
+  let unknown = false;
+  const stopListening = () => {
+    window.removeEventListener("keydown", down, true);
+    window.removeEventListener("keyup", up, true);
+    window.removeEventListener("blur", cancel);
+  };
+  const finish = (combo) => {
+    if (finished) return;
+    finished = true;
+    stopRecording = null;
+    if (!stillDown.size) stopListening();
+    else setTimeout(stopListening, 1500);
+    done(combo, unknown);
+  };
+  const cancel = () => {
+    stillDown.clear();
+    finish(null);
+    stopListening();
+  };
+  const down = (e) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.repeat || finished) return;
+    stillDown.add(e.code);
+    const key = keyFor(e.code);
+    if (!key) {
+      unknown = true;
+      return;
+    }
+    // On some keyboards, Windows adds a Left Ctrl to Right Alt (AltGr). You didn't press it.
+    if (key === "lctrl") ctrlAt = e.timeStamp;
+    if (key === "ralt" && e.key === "AltGraph" && Math.abs(e.timeStamp - ctrlAt) < 10 && pressed.at(-1) === "lctrl") pressed.pop();
+    if (!pressed.includes(key)) pressed.push(key);
+  };
+  const up = (e) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    stillDown.delete(e.code);
+    if (finished) {
+      if (!stillDown.size) stopListening();
+      return;
+    }
+    if (!pressed.length) {
+      if (unknown) finish(null);
+      return;                                 // letting go of the key that started recording
+    }
+    const mods = info.modifiers.map(([k]) => k);
+    finish([...pressed.filter((k) => mods.includes(k)), ...pressed.filter((k) => !mods.includes(k))].join("+"));
+  };
+  window.addEventListener("keydown", down, true);
+  window.addEventListener("keyup", up, true);
+  window.addEventListener("blur", cancel);
+  stopRecording = cancel;
+}
+
+function keysField(name, combo, label, set) {
+  const id = `${selected} ${name}`;
+  const box = el("div", { className: "combo", role: "group", ariaLabel: label });
+  const showCombo = () => {
+    box.classList.remove("recording");
+    if (!combo) {
+      box.replaceChildren(el("span", { className: "none" }, "No key yet"));
+      return;
+    }
+    box.replaceChildren(...prettyCombo(combo).map((k) => el("kbd", {}, k)));
+  };
+  showCombo();
+  const start = button("Record", () => {
+    if (box.classList.contains("recording")) {
+      stopRecording?.();
+      return;
+    }
+    record((recorded, unknown) => {
+      start.textContent = "Record";
+      showCombo();
+      start.focus({ preventScroll: true });
+      if (recorded) set(recorded);
+      else if (unknown) toast("That key can't be used. Try another, or choose one from the list.");
+    });
+    box.classList.add("recording");
+    box.replaceChildren(el("span", {}, "Press the keys, then let go"));
+    start.textContent = "Cancel";
+    start.blur();
+  });
+  start.dataset.name = `${name} record`;
+  const open = button("List", () => {
+    chooserOpen = { [id]: !chooserOpen[id] };
+    draw();
+  });
+  open.dataset.name = `${name} list`;
+  open.setAttribute("aria-expanded", String(Boolean(chooserOpen[id])));
+  return el("div", { className: "field" }, el("div", { className: "row" }, box, start, open),
+    chooserOpen[id] && chooser(name, combo, set));
+}
+
+function chooser(name, combo, set) {
+  const parts = combo ? combo.split("+") : [];
+  const mods = info.modifiers.map(([k]) => k);
+  const use = (next) => set([...mods.filter((m) => next.includes(m)), ...next.filter((k) => !mods.includes(k))].join("+"));
+  const main = parts.filter((k) => !mods.includes(k));
+  return el("div", { className: "chooser" },
+    el("div", { className: "mods" }, ...info.modifiers.map(([k, title]) => el("label", { className: "check" }, el("input", {
+      type: "checkbox", checked: parts.includes(k), data: { name: `${name} ${k}` },
+      on: { change: (e) => use(e.target.checked ? [...parts, k] : parts.filter((x) => x !== k)) },
+    }), title))),
+    field("Key", select([["", "None"], ...info.keys], main[0] || "",
+      (k) => use([...parts.filter((x) => mods.includes(x)), ...(k ? [k] : [])]), `${name} main`),
+    "Use this for combos the browser keeps for itself, such as Ctrl+W or Alt+F4."));
+}
+
+// ---- style
+let pictures = {};         // what they depend on -> the pictures
+const newest = {};         // style -> its newest pictures, shown until the right ones arrive
+function looks(kind, title, hint, off = false) {
+  const key = JSON.stringify([kind, { ...panel.style, [kind]: "" }, panel.colors]);
+  const grid = el("div", { className: `looks ${kind}${off ? " off" : ""}`, role: "radiogroup", ariaLabel: title });
+  for (const [id, name] of Object.entries(info.styles[kind])) {
+    const picture = (pictures[key] || newest[kind])?.[id];
+    grid.append(el("label", { className: "look" }, el("input", {
+      type: "radio", name: kind, value: id, checked: panel.style[kind] === id, disabled: off, data: { name: `${kind} ${id}` },
+      on: { change: () => { change((p) => { p.style[kind] = id; }); draw(); } },
+    }), picture ? el("img", { src: `data:image/png;base64,${picture}`, alt: "" }) : el("div", { className: "wait" }), el("span", {}, name)));
+  }
+  if (!pictures[key]) loadPictures(kind, key);
+  return el("section", { className: "field" }, el("span", { className: "name" }, title),
+    hint && el("p", { className: "hint" }, hint), grid);
+}
+
+const loadingPictures = new Set();
+async function loadPictures(kind, key) {
+  if (loadingPictures.has(key)) return;
+  loadingPictures.add(key);
+  try {
+    if (sending) await sending;
+    const reply = await get(`/api/pictures?kind=${kind}`);
+    if (Object.keys(pictures).length > 40) pictures = {};
+    pictures[key] = newest[kind] = reply;
+    if (mode === "edit" && tab === "style") draw();
+  } catch (e) {
+    report(e);
+  } finally {
+    loadingPictures.delete(key);
+  }
+}
+
+function stylePane() {
+  const own = Object.values(panel.buttons).filter((b) => b.symbol).length;
+  return [el("div", { className: "head" }, el("h2", {}, "Style"), el("span", {}, "For the whole panel")), problemLine(),
+    looks("plus_minus", "+ and - buttons", own ? `${own} button${own === 1 ? " has its" : "s have their"} own style.` : null),
+    looks("marks", "Button marks"),
+    looks("black_marks", "Black-button marks", panel.style.marks === "upright" ? "Close-ups: green above, black below." : "Only for upright marks.",
+      panel.style.marks !== "upright"),
+    looks("groups", "Groups", "A slider needs + or - at both ends. Other groups get a line at the edge.")];
+}
+
+// ---- colors
+function colorsPane() {
+  const same = (theme) => Object.keys(info.colors).every((k) => String(theme[k]) === String(panel.colors[k]));
+  const setAll = (colors) => { change((p) => { p.colors = structuredClone(colors); }); draw(); };
+  const themes = Object.entries(info.themes);
+  const slider = (name, title, value, max, shown) => {
+    const out = el("span", { className: "hint" }, shown(value));
+    const input = el("input", {
+      type: "range", min: 0, max, step: 0.05, value, data: { name },
+      on: {
+        input: (e) => {
+          out.textContent = shown(Number(e.target.value));
+          post("/api/view", { [name]: Number(e.target.value) }).catch(report);
+        },
+      },
+    });
+    const box = field(title, input);
+    box.querySelector("label").append(" ", out);
+    return box;
+  };
+  const percent = (v) => `${Math.round(v * 100)}%`;
+  return [el("div", { className: "head" }, el("h2", {}, "Colors"), el("span", {}, "For the whole panel")), problemLine(),
+    el("div", { className: "row wrap" }, ...themes.map(([name, colors]) => {
+      const node = button(name, () => setAll(colors));
+      node.setAttribute("aria-pressed", String(same(colors)));
+      return node;
+    }), !themes.some(([, t]) => String(Object.values(t)) === String(Object.values(info.original_colors)))
+      && button("My colors", () => setAll(info.original_colors))),
+    ...Object.entries(info.colors).map(([id, { title, use: where }]) => {
+      const reset = el("button", {
+        type: "button", className: "plain", ariaLabel: `Reset ${title}`,
+        hidden: String(panel.colors[id]) === String(info.original_colors[id]),
+        on: { click: () => { change((p) => { p.colors[id] = [...info.original_colors[id]]; }); draw(); } },
+      }, "Reset");
+      return el("div", { className: "color" }, el("input", {
+        type: "color", value: hex(panel.colors[id]), ariaLabel: title, data: { name: `color ${id}` },
+        on: {
+          input: (e) => {
+            change((p) => { p.colors[id] = rgb(e.target.value); }, `color ${id}`);
+            reset.hidden = false;
+          },
+        },
+      }), el("div", {}, el("strong", {}, title), el("span", {}, where)), reset);
+    }),
+    el("hr"),
+    el("div", { className: "field" }, el("span", { className: "name" }, "Preview only"),
+      el("p", { className: "hint" }, "Check your colors at other settings. These aren't saved: on the MFD, CONT sets the glow and the knob sets the brightness.")),
+    slider("glow", "Glow", status.glow ?? info.view.glow, 1.6, (v) => percent(v / 1.6)),
+    slider("brightness", "Brightness", status.brightness ?? info.view.brightness, 1, percent)];
+}
+
+// ---- groups
+function groupsPane() {
+  const order = (side) => Object.entries(info.places).filter(([, p]) => p[2] === side).sort((a, b) => a[1][1] - b[1][1]).map(([k]) => k);
+  const sides = { L: order("L"), R: order("R") };
+  const sideOf = (key) => info.places[key][2];
+  const span = ([a, b]) => {
+    const list = sides[sideOf(a)];
+    return list.slice(Math.min(list.indexOf(a), list.indexOf(b)), Math.max(list.indexOf(a), list.indexOf(b)) + 1);
+  };
+  const taken = (except = -1) => new Set(panel.groups.flatMap((g, i) => (i === except ? [] : span(g))));
+  const rows = (side) => panel.groups.map((g, i) => [g, i]).filter(([g]) => sideOf(g[0]) === side)
+    .sort((a, b) => sides[side].indexOf(a[0][0]) - sides[side].indexOf(b[0][0]))
+    .map(([g, i]) => {
+      const others = taken(i);
+      const at = (k) => sides[side].indexOf(k);
+      const fits = (a, b) => at(a) < at(b) && span([a, b]).every((k) => !others.has(k));
+      const pick = (end) => select(sides[side].filter((k) => (end ? fits(g[0], k) : fits(k, g[1])))
+        .map((k) => [k, `${shortName(k)}: ${titleOf(k)}`]), g[end], (v) => {
+        change((p) => { p.groups[i][end] = v; });
+        draw();
+      }, `group ${i} ${end}`);
+      const first = pick(0);
+      const last = pick(1);
+      first.setAttribute("aria-label", "First button");
+      last.setAttribute("aria-label", "Last button");
+      return el("div", { className: "group" }, first, el("span", { className: "hint" }, "to"), last, el("button", {
+        type: "button", className: "plain remove", ariaLabel: "Remove this group", title: "Remove this group",
+        on: { click: () => { change((p) => { p.groups.splice(i, 1); }); draw(); } },
+      }, "✕"));
+    });
+  const add = (side) => {
+    const used = taken();
+    const list = sides[side];
+    const spots = list.slice(0, -1).map((k, n) => [k, list[n + 1]]).filter((pair) => !pair.some((k) => used.has(k)));
+    const both = spots.find((pair) => pair.every((k) => panel.buttons[k])) || spots[0];
+    const node = button("Add a group", () => { change((p) => { p.groups.push(both); }); draw(); });
+    node.disabled = !both || panel.groups.length >= 10;
+    return el("div", {}, node);
+  };
+  return [el("div", { className: "head" }, el("h2", {}, "Groups")), problemLine(),
+    el("p", { className: "hint" }, "Groups show which buttons belong together, on the left and right sides. You can choose how they look in Style."),
+    ...["L", "R"].map((side) => el("section", { className: "field" }, el("span", { className: "name" }, SIDES[side]), ...rows(side), add(side)))];
+}
+
+// ---- trying the buttons
+function tryPane() {
+  return [el("div", { className: "head" }, el("h2", {}, "Try the buttons")),
+    el("p", {}, "Press or hold the buttons around the screen. The made-up ship reacts, so try GEAR or WPN."),
+    el("p", { className: "tip" }, "This shows what the MFD would send. Nothing is really sent."),
+    el("ol", { className: "sent", data: { name: "sent" } })];
+}
+
+function showSent() {
+  const list = $("pane").querySelector('[data-name="sent"]');
+  if (!list) return;
+  shownSent = status.sent_count ?? 0;
+  const sent = status.sent || [];
+  list.replaceChildren(...(sent.length ? sent.map((s) => el("li", {}, el("strong", {}, s.name || keyTitle(s.button)),
+    el("span", {}, s.what), el("div", {}, s.keys))) : [el("p", { className: "hint" }, "Nothing yet.")]));
+}
+
+// ---- starting ------------------------------------------------------------------------------
+function buildTop() {
+  $("undo").addEventListener("click", () => command("/api/undo"));
+  $("redo").addEventListener("click", () => command("/api/redo"));
+  $("discard").addEventListener("click", async () => {
+    if (await command("/api/discard")) toast("Your changes were discarded.", ["Undo", () => command("/api/undo")]);
+  });
+  $("save").addEventListener("click", async () => { if (await command("/api/save")) toast("Saved."); });
+  $("mode-edit").addEventListener("click", () => setMode("edit"));
+  $("mode-try").addEventListener("click", () => setMode("try"));
+  for (const node of $("tabs").children) {
+    node.addEventListener("click", () => {
+      stopRecording?.();
+      tab = node.dataset.tab;
+      draw();
+    });
+  }
+  $("tabs").addEventListener("keydown", (e) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    const all = [...$("tabs").children];
+    const next = all[(all.findIndex((n) => n.dataset.tab === tab) + step + all.length) % all.length];
+    next.click();
+    next.focus();
+  });
+  window.addEventListener("keydown", (e) => {
+    if (!e.ctrlKey || e.altKey || e.metaKey) return;
+    const key = e.key.toLowerCase();
+    const typing = e.target.matches?.('textarea, input[type="text"]');
+    if (key === "s") {
+      e.preventDefault();
+      if (!$("save").disabled) $("save").click();
+    } else if (!typing && key === "z" && !e.shiftKey) {
+      e.preventDefault();
+      command("/api/undo");
+    } else if (!typing && (key === "y" || (key === "z" && e.shiftKey))) {
+      e.preventDefault();
+      command("/api/redo");
+    }
+  });
+}
+
+async function start() {
+  if (!KEY) {
+    stopped("Open the editor with edit.bat", "This page only works when the editor opens it.");
+    return;
+  }
+  try {
+    info = await get("/api/state");
+  } catch (e) {
+    if (e instanceof Refused && e.code === 403) stopped("Open the editor with edit.bat", "This page is from an earlier time, or wasn't opened by the editor.");
+    else $("stopped").hidden = false;
+    return;
+  }
+  use(info);
+  if (!panel.buttons[selected]) selected = Object.keys(panel.buttons)[0] || "1";
+  buildMfd();
+  buildSituations();
+  buildTop();
+  draw();
+  if (info.message) toast(info.message);
+  watch();
+  setInterval(() => { if (document.hidden) get("/api/ping").catch(() => {}); }, 30000);
+}
+
+start();

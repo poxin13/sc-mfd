@@ -1,0 +1,249 @@
+"""Ship data for the pages: live from the game's telemetry stream when it is running,
+otherwise simulated so the pages still show something sensible.
+
+Both sources fill the same attributes, and `source` says which one is in use
+("TLM" live, "SIM" simulated). Fields the game doesn't send stay None in live mode,
+and the pages leave them out."""
+import logging
+import math
+import time
+
+from .gamelog import pretty_ship
+from .sctelemetry import enum_name
+
+log = logging.getLogger("scmfd.telemetry")
+# Going back to SCM, the quantum drive light goes out up to 0.2 s before the shields come on. Counting as NAV
+# for a little longer stops SHLD OFF flashing up in between.
+NAV_HOLD_S = 1.0
+# Likewise at the end of a jump: the limiter goes back to normal up to 0.1 s before ESP and the THR light do.
+JUMP_HOLD_S = 1.0
+
+# (proto field, short label). Labels match the caution strip in the game's cockpits where it has one.
+POWER = [("powerplants", "PWR"), ("engines", "THR"), ("weapons", "WPN"), ("shield_generators", "SHLD"),
+         ("coolers", "COOL"), ("sensors", "RADR"), ("life_support", "LIFE"), ("gravity_generators", "GRAV"),
+         ("shield_emitters", "EMIT")]
+ANNUN = [("pwr", "PWR"), ("wpn", "WPN"), ("thr", "THR"), ("shld", "SHLD"), ("cool", "COOL"),
+         ("qdrv", "QTM"), ("radr", "RADR"), ("prox", "PROX"), ("hit", "HIT"), ("misl", "MISL")]
+IFCS = [("ifcs_coupled", "CPLD"), ("ifcs_esp", "ESP"), ("ifcs_g_safe", "GSAFE"),
+        ("ifcs_speed_limiter", "LIMIT"), ("ifcs_proximity_assist", "PROX")]
+
+
+class ShipData:
+    source = "SIM"
+    live = False
+
+    def __init__(self):
+        self.ship = None
+        self.heading = self.speed = self.altitude = self.radar_alt = self.vsi = None
+        self.g = None                  # (current, max)
+        self.boost = None              # (engaged, reserves 0-1)
+        self.h2 = self.qt = None       # 0-1
+        self.landed = None
+        self.gear = self.vtol = None   # "RETRACTED" / "DEPLOYING" / "DEPLOYED" / "RETRACTING"
+        self.lights = self.light_amp = self.doors_locked = None
+        self.staggered_fire = None
+        self.quantum = False           # in quantum travel, or just about to jump
+        self.nav = False               # in NAV mode, when the game turns the shields off
+        self.power = {}                # label -> bool
+        self.annun = {}                # label -> NOMINAL / OFF / MINOR_ON / MINOR_FLASHING / MAJOR_...
+        self.ifcs = {}                 # label -> bool (active)
+        self.on_foot = None
+        self.locomotion = None         # ON_FOOT / EVA / SEATED / UNSPECIFIED, None = not sent
+        self.health = None             # 0-1
+        self.breathable = None         # outside air is breathable
+        self.ext_temp = None           # outside temperature, deg C
+        self.wp_name = self.wp_bearing = self.wp_range = None   # simulated only
+
+    def transit_of(self, key):
+        """True while landing gear / VTOL is moving (deploying or retracting). Never in quantum travel:
+        if you jump while the gear is still moving, the game keeps reporting RETRACTING until you arrive."""
+        if self.quantum:
+            return False
+        v = self.gear if key == "gear" else self.vtol if key == "vtol" else None
+        return v in ("DEPLOYING", "RETRACTING")
+
+    def state_of(self, key):
+        """On/off state for SHIP page buttons ('lights', 'vtol', ...), None if unknown."""
+        if key == "power_all":
+            # GRAV left out: small ships have no gravity generator, so it always reads off
+            return all(v for k, v in self.power.items() if k != "GRAV") if self.power else None
+        if key == "flight_ready":
+            # flight ready = powered up AND engines (thrusters) online
+            return bool(self.power.get("PWR") and self.power.get("THR")) if self.power else None
+        if key == "shields":
+            return bool(self.power.get("SHLD") and self.power.get("EMIT", True)) if self.power else None
+        if key == "weapons":
+            return self.power.get("WPN") if self.power else None
+        if key == "engines":
+            return self.power.get("THR") if self.power else None
+        if key == "vtol":
+            return None if self.vtol is None else self.vtol in ("DEPLOYED", "DEPLOYING")
+        if key == "gear":
+            return None if self.gear is None else self.gear in ("DEPLOYED", "DEPLOYING")
+        return getattr(self, key, None) if key in ("lights", "light_amp", "doors_locked", "landed",
+                                                      "staggered_fire") else None
+
+
+class SimTelemetry(ShipData):
+    source = "SIM"
+
+    def __init__(self):
+        super().__init__()
+        self.t = 0.0
+        self.heading = 274.0
+        self.update(0.0)
+
+    def update(self, dt):
+        self.t += dt
+        t = self.t
+        self.ship = "SIMULATED SHIP"
+        self.heading = (self.heading + 4.0 * dt) % 360
+        self.speed = 212 + 35 * math.sin(t / 9)
+        self.altitude = 12000 + 800 * math.sin(t / 30)
+        self.radar_alt = None
+        self.vsi = 26 * math.cos(t / 30)
+        self.g = (1.0 + 0.6 * abs(math.sin(t / 4)), 9.0)
+        self.boost = (math.sin(t / 6) > 0.8, 0.5 + 0.5 * math.sin(t / 20))
+        self.h2 = 0.25 + 0.70 * (1 - (t / 900) % 1)
+        self.qt = 0.64
+        self.landed, self.gear, self.vtol = False, "RETRACTED", "RETRACTED"
+        self.lights, self.light_amp, self.doors_locked = False, False, True
+        self.staggered_fire = False
+        self.power = {label: True for _, label in POWER}
+        self.annun = {label: "NOMINAL" for _, label in ANNUN}
+        self.annun["HIT"] = "MAJOR_FLASHING" if (t % 20) < 3 else "NOMINAL"
+        self.annun["COOL"] = "MINOR_ON" if (t % 45) > 35 else "NOMINAL"
+        self.ifcs = {"CPLD": True, "ESP": True, "GSAFE": True, "LIMIT": True, "PROX": True}
+        self.breathable, self.ext_temp = False, -270.0 + 3 * math.sin(t / 50)
+        self.wp_name = "ARC-L1"
+        self.wp_bearing = (318 + 25 * math.sin(t / 23)) % 360
+        self.wp_range = 38.0 * (1 - (t % 240) / 240) + 0.4
+
+
+def _on_off(v):
+    return "on" if v else "off"
+
+
+def _frac(v):
+    """Fuel may come as 0-1 or 0-100: return 0-1."""
+    return max(0.0, min(1.0, v / 100 if v > 1.5 else v))
+
+
+class LiveTelemetry(ShipData):
+    """Live values from GameTelemetry when the stream is up, the simulation otherwise."""
+
+    def __init__(self, game=None):
+        super().__init__()
+        self.game = game
+        self.sim = SimTelemetry()
+        # Ships without VTOL thrusters report a fixed VTOL value that ignores the toggle
+        # (Gladius: always DEPLOYED, Arrow: always RETRACTED), so VTOL only counts once
+        # the game has reported a change in this ship.
+        self._vtol_ship, self._vtol_first, self._vtol_seen_change = None, None, False
+        self._logged = None          # flight state last written to the log
+        self._nav_left = 0.0         # seconds left to count as being in NAV mode
+        self._jump_left = 0.0        # ... and in a jump
+        self.update(0.0)
+
+    def update(self, dt):
+        self.sim.update(dt)
+        g = self.game
+        if g is None or not g.live:
+            self.__dict__.update({k: v for k, v in self.sim.__dict__.items() if k != "t"})
+            self.source, self.live = "SIM", False
+            self._nav_left = self._jump_left = 0.0
+            return
+        self.source, self.live = "TLM", True
+        fresh = ShipData()
+        act = g.frame("actor")
+        if act is not None and act.HasField("state"):
+            fresh.locomotion = enum_name(act.state, "locomotion")
+            fresh.on_foot = fresh.locomotion in ("ON_FOOT", "EVA")
+        # Ship data only counts while you're in a seat. On foot, in EVA or dead, a leftover
+        # or nearby vehicle frame must not show up as "your" ship.
+        seated = fresh.locomotion in (None, "SEATED")
+        veh = g.frame("vehicle") if seated else None
+        if veh is not None and veh.HasField("state") and veh.state.name:
+            st = veh.state
+            raw = st.name or st.class_name
+            # the game sends entity ids like "ANVL_Arrow_200000439556": show "ANVIL ARROW"
+            fresh.ship = pretty_ship(raw) if "_" in raw else raw.upper()
+            fresh.lights = st.lights_enabled
+            guns = g.frame("weapons")
+            if guns is not None and guns.HasField("settings"):
+                fresh.staggered_fire = guns.settings.staggered_fire
+            if st.HasField("doors"):
+                fresh.doors_locked = enum_name(st.doors, "lock_state") == "LOCKED"
+            if st.HasField("flight"):
+                fl = st.flight
+                ins = fl.instruments
+                fresh.heading = ins.heading % 360
+                fresh.speed = ins.speed
+                fresh.altitude = ins.altitude
+                fresh.radar_alt = ins.radar_altitude
+                fresh.vsi = ins.vertical_speed_indicator
+                fresh.h2, fresh.qt = _frac(ins.hydrogen_fuel), _frac(ins.quantum_fuel)
+                if ins.HasField("g_meter"):
+                    fresh.g = (ins.g_meter.current, ins.g_meter.max)
+                if ins.HasField("boost"):
+                    fresh.boost = (ins.boost.engaged, _frac(ins.boost.reserves))
+                fresh.landed = fl.state.is_landed
+                if fl.state.HasField("gear"):
+                    fresh.gear = enum_name(fl.state, "gear")
+                if fl.state.HasField("vtol"):
+                    fresh.vtol = enum_name(fl.state, "vtol")
+                fresh.light_amp = fl.settings.flight_light_amplification
+                fresh.ifcs = {label: getattr(fl.settings, f).active for f, label in IFCS}
+                # The game doesn't report quantum travel itself. But about 4 s before each jump it switches
+                # ESP off and the limiter on, although the limiter isn't enabled, and changes both back
+                # when you arrive (two jumps recorded in a Zeus CL on 2026-11-30). Checking both means
+                # that changing just one of them yourself doesn't look like a jump.
+                limiter = fl.settings.ifcs_speed_limiter
+                fresh.quantum = limiter.active and not limiter.enabled and not fl.settings.ifcs_esp.active
+            if st.HasField("power"):
+                fresh.power = {label: getattr(st.power, f) for f, label in POWER}
+            if st.HasField("annunciators"):
+                fresh.annun = {label: enum_name(st.annunciators, f) for f, label in ANNUN}
+            self._log_flight_state(fresh, st)
+            if fresh.ship != self._vtol_ship:
+                self._vtol_ship, self._vtol_first, self._vtol_seen_change = fresh.ship, fresh.vtol, False
+            elif fresh.vtol != self._vtol_first:
+                self._vtol_seen_change = True
+            if not self._vtol_seen_change:
+                fresh.vtol = None
+        if act is not None:
+            if act.HasField("environment"):
+                fresh.breathable = act.environment.breathable_atmosphere
+                fresh.ext_temp = act.environment.external_temperature
+            if act.HasField("vitals") and act.vitals.HasField("health") and act.vitals.health.max:
+                fresh.health = act.vitals.health.current / act.vitals.health.max
+        # The game doesn't report NAV or SCM mode. But its quantum drive light is NOMINAL in NAV and OFF in
+        # SCM, and the shields switch with it (all 5 switches recorded in a Paladin on 2026-11-30). Any other
+        # state could be a fault in either mode, so it doesn't count: a real shield problem must still show.
+        if fresh.annun.get("QTM") == "NOMINAL":
+            self._nav_left = NAV_HOLD_S
+        elif fresh.annun:
+            self._nav_left = max(0.0, self._nav_left - dt)
+        else:
+            self._nav_left = 0.0         # not in a ship
+        fresh.nav = self._nav_left > 0
+        if fresh.quantum:
+            self._jump_left = JUMP_HOLD_S
+        else:
+            self._jump_left = max(0.0, self._jump_left - dt) if fresh.ship else 0.0
+        fresh.quantum = self._jump_left > 0
+        self.__dict__.update(fresh.__dict__)
+
+    def _log_flight_state(self, fresh, st):
+        """Log what the game says about jumps, thrusters and shields whenever it changes, so odd warnings can
+        be explained afterwards. Ship data only."""
+        s = st.flight.settings
+        state = (fresh.ship, f"jump: {'yes' if fresh.quantum else 'no'}",
+                 f"thrusters {_on_off(fresh.power.get('THR'))}, light {fresh.annun.get('THR')}",
+                 f"shields {_on_off(fresh.power.get('SHLD'))}",
+                 f"quantum drive light {fresh.annun.get('QTM')}",
+                 f"ESP {_on_off(s.ifcs_esp.enabled)}/{_on_off(s.ifcs_esp.active)}",
+                 f"limiter {_on_off(s.ifcs_speed_limiter.enabled)}/{_on_off(s.ifcs_speed_limiter.active)} (setting/now)")
+        if state != self._logged:
+            self._logged = state
+            log.info("flight state: %s", ", ".join(str(x) for x in state))

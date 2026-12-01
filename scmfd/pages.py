@@ -1,0 +1,1176 @@
+"""MFD pages. Each page draws into the visible square and declares its OSB labels.
+
+labels() returns {osb_number: label}; a label is "TEXT", ("TEXT", boxed) or
+("TEXT", boxed, color). OSB 18 shows MENU automatically unless the page uses it."""
+import copy
+import logging
+import math
+import time
+from collections import deque
+
+import pygame
+
+from . import __version__, hangar, keys, styles
+from .config import DEFAULTS, save_config
+from .hw import vidpid
+from .render import BASE, EDGE_LINE_PX, inner_edge_point, osb_edge_point
+
+log = logging.getLogger("scmfd.pages")
+
+# Clears a stuck missile warning: the gap button between OSB 20 and 19 (bottom row). It never does
+# anything else, so a late press can't set off a game button, and a game button can't clear a warning.
+MISL_CLEAR_INNER = 16
+
+
+def norm_label(lab):
+    if isinstance(lab, str):
+        return lab, False, "fg"
+    return lab[0], (lab[1] if len(lab) > 1 else False), (lab[2] if len(lab) > 2 else "fg")
+
+
+class Page:
+    name = "?"
+    menu_button = True   # frame puts MENU on OSB 18
+    raw_input = False    # receives raw MFD events via on_raw()
+    exclusive = False    # raw events only, no normal button actions
+    force_on = False     # draw even when the display is switched OFF
+    osb_ticks = True     # upright mark at the screen edge beside each button label
+    transient = False    # never remembered as a profile's page
+    prompting = False      # waiting for another press ("PRESS AGAIN" or a menu): popups must not cover it
+    menu = None            # menu to show on the popup panel: (title, options, selected, time left 0-1)
+
+    def __init__(self, app):
+        self.app = app
+
+    @property
+    def p(self):
+        return self.app.paint
+
+    def labels(self):
+        return {}
+
+    def on_osb(self, n):
+        pass
+
+    def inner_labels(self):
+        """Labels for the 16 inner buttons in the gaps between the green ones."""
+        return {}
+
+    def on_inner(self, i):
+        pass
+
+    def symbol_style(self, bid):
+        """How to draw a "+" or "-" button."""
+        return self.app.style["plus_minus"]
+
+    def slider_parts(self, S):
+        """Button -> "end" or "middle", for buttons drawn as a slider."""
+        return {}
+
+    def on_enter(self):
+        pass
+
+    def on_leave(self):
+        pass
+
+    def on_raw(self, e):
+        pass
+
+    def update(self, dt):
+        pass
+
+    def draw(self, s):
+        pass
+
+
+def draw_title(page, s, text):
+    S = s.get_width()
+    page.p.text(s, text, (S / 2, S * 0.135), size=26)
+
+
+# ---------------------------------------------------------------------------
+class MenuPage(Page):
+    name = "MENU"
+    ITEMS = {1: "HSI", 2: "SYS", 3: "SHIP", 11: "TEST", 12: "CAL", 13: "MAP"}
+
+    def on_enter(self):
+        self.exit_armed_until = -1.0
+
+    def labels(self):
+        app = self.app
+        out = {n: (name, name == app.prev_page) for n, name in self.ITEMS.items()}
+        out[15] = ("EXIT\nCNFM", True, "warn") if app.t < self.exit_armed_until else "EXIT"
+        out[18] = ("MENU", True)
+        return out
+
+    def on_osb(self, n):
+        app = self.app
+        if n in self.ITEMS:
+            app.goto(self.ITEMS[n])
+        elif n == 15:
+            if app.t < self.exit_armed_until:
+                app.quit()
+            else:
+                self.exit_armed_until = app.t + 3.0
+        elif n == 18 and app.prev_page:
+            app.goto(app.prev_page)
+
+    def draw(self, s):
+        p, app = self.p, self.app
+        S = s.get_width()
+        if app.hangar is not None:
+            draw_hangar(self, s, S * 0.10)
+        p.text(s, f"STAR CITIZEN MFD  V{__version__}", (S / 2, S * 0.40), size=18, color="dim")
+        prof = app.profile_cfg(app.profile)
+        rows = [
+            ("PROFILE", f"{app.profile} {prof['name']}"),
+            ("DATA", app.tel.source),
+            ("MFD", "CONNECTED" if app.hw.mfd else "NOT FOUND"),
+            ("DISPLAY", f"{round(app.brt * 100)}%"),
+            ("LIGHTS", f"{app.lights}%" if app.lights else "OFF"),
+        ]
+        y = S * 0.48
+        for k, v in rows:
+            p.text(s, k, (S * 0.28, y), size=20, anchor="midleft", color="dim")
+            warn = v in ("NOT FOUND",)
+            p.text(s, v, (S * 0.72, y), size=20, anchor="midright", color="warn" if warn else "fg")
+            y += S * 0.052
+
+
+# ---------------------------------------------------------------------------
+class HSIPage(Page):
+    """Horizontal situation display, Hornet style (simulated data for now)."""
+    name = "HSI"
+    SCALES = (5, 10, 20, 40, 80)
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.scale_i = 3
+
+    def labels(self):
+        return {2: f"SCL\n{self.SCALES[self.scale_i]}"}
+
+    def on_osb(self, n):
+        if n == 2:
+            self.scale_i = (self.scale_i + 1) % len(self.SCALES)
+
+    def draw(self, s):
+        p, t = self.p, self.app.tel
+        S = s.get_width()
+        cx, cy, R = S / 2, S * 0.54, S * 0.315
+        hdg = t.heading or 0.0
+
+        def polar(deg, r):
+            a = math.radians(deg - hdg)
+            return cx + r * math.sin(a), cy - r * math.cos(a)
+
+        # compass rose
+        for d in range(0, 360, 5):
+            ln = S * (0.028 if d % 10 == 0 else 0.014)
+            p.line(s, polar(d, R), polar(d, R - ln), w=2)
+        for d in range(0, 360, 30):
+            lab = {0: "N", 90: "E", 180: "S", 270: "W"}.get(d, str(d // 10))
+            p.text(s, lab, polar(d, R - S * 0.062), size=24)
+
+        # lubber line and heading box
+        p.line(s, (cx, cy - R - S * 0.012), (cx, cy - R + S * 0.03), w=3)
+        p.text(s, f"{round(hdg) % 360:03d}", (cx, cy - R - S * 0.02), size=28, anchor="midbottom", box=True)
+
+        # waypoint bearing pointer (head + tail) - the game doesn't send waypoints yet
+        b = t.wp_bearing
+        if b is not None:
+            p.arrow(s, polar(b, R * 0.45), polar(b, R - S * 0.075), S * 0.03, w=3)
+            p.line(s, polar(b + 180, R * 0.45), polar(b + 180, R - S * 0.075), w=3)
+            scale = self.SCALES[self.scale_i]
+            if t.wp_range <= scale:
+                p.circle(s, polar(b, R * 0.40 * t.wp_range / scale), S * 0.014, w=2)
+
+        # ownship
+        u = S * 0.03
+        p.line(s, (cx, cy - u * 1.6), (cx, cy + u * 1.2), w=3)
+        p.line(s, (cx - u * 1.5, cy - u * 0.1), (cx + u * 1.5, cy - u * 0.1), w=3)
+        p.line(s, (cx - u * 0.6, cy + u * 1.1), (cx + u * 0.6, cy + u * 1.1), w=3)
+
+        # data blocks
+        speed = t.speed or 0.0
+        left = f"GS {speed:3.0f}"
+        if t.altitude is not None:
+            left += f"\nALT {fmt_alt(t.altitude)}"
+        p.text(s, left, (S * 0.15, S * 0.11), size=22, anchor="topleft")
+        if t.wp_name is not None:
+            ttg = int(t.wp_range * 1000 / max(1.0, speed))
+            right = f"{t.wp_name}\n{round(b) % 360:03d}\u00b0 {t.wp_range:4.1f}KM\nTTG {ttg // 60:02d}:{ttg % 60:02d}"
+        else:
+            right = f"VSI {t.vsi:+.0f}" if t.vsi is not None else ""
+            if t.g is not None:
+                right += f"\nG {t.g[0]:.1f}"
+        p.text(s, right, (S * 0.85, S * 0.11), size=22, anchor="topright")
+
+
+# ---------------------------------------------------------------------------
+class SysPage(Page):
+    """Caution lights, power, flight assists, fuel and ship state (live with telemetry)."""
+    name = "SYS"
+    ANNUN_ROWS = (("PWR", "WPN", "THR", "SHLD", "COOL"), ("QTM", "RADR", "PROX", "HIT", "MISL"))
+    POWER_ROWS = (("PWR", "THR", "WPN", "SHLD", "COOL"), ("RADR", "LIFE", "GRAV", "EMIT"))
+    IFCS_ROW = ("CPLD", "ESP", "GSAFE", "LIMIT", "PROX")
+
+    def draw(self, s):
+        p, t = self.p, self.app.tel
+        S = s.get_width()
+        p.text(s, (t.ship or "NO SHIP")[:26], (S / 2, S * 0.09), size=24, color="fg" if t.ship else "dim")
+        if t.live and t.ship is None:
+            p.text(s, "NOT IN A SHIP", (S / 2, S * 0.42), size=28, color="dim")
+            return
+        for r, row in enumerate(self.ANNUN_ROWS):
+            word_row(self, s, [(n, caution_style(t.annun.get(n), n)) for n in row], S * (0.165 + 0.058 * r), size=22)
+        p.text(s, "POWER", (S / 2, S * 0.285), size=18, color="dim")
+        for r, row in enumerate(self.POWER_ROWS):
+            items = [(n, "on" if t.power.get(n) else ("alert" if t.power.get(n) is False else "off")) for n in row]
+            word_row(self, s, items, S * (0.33 + 0.052 * r), size=20)
+        p.text(s, "FLIGHT", (S / 2, S * 0.432), size=18, color="dim")
+        word_row(self, s, [(n, "on" if t.ifcs.get(n) else "off") for n in self.IFCS_ROW], S * 0.477, size=20)
+        for i, (name, v) in enumerate((("H2", t.h2), ("QT", t.qt), ("BST", t.boost[1] if t.boost else None))):
+            self._bar(s, name, v, S * (0.55 + 0.058 * i))
+        dep = ("DEPLOYED", "DEPLOYING")
+        gear = "minor_flash" if t.transit_of("gear") else "on" if t.gear == "DEPLOYED" else "off"
+        word_row(self, s, [("LANDED", "on" if t.landed else "off"), ("GEAR", gear),
+                           ("VTOL", "on" if t.vtol in dep else "off"), ("LIGHTS", "on" if t.lights else "off")],
+                 S * 0.74, size=20)
+
+    def _bar(self, s, name, v, y):
+        p = self.p
+        S = s.get_width()
+        p.text(s, name, (S * 0.21, y), size=22, anchor="midleft")
+        bar = pygame.Rect(S * 0.32, y - S * 0.015, S * 0.34, S * 0.03)
+        p.rect(s, bar, color="dim", w=2)
+        if v is None:
+            p.text(s, "--", (S * 0.79, y), size=22, anchor="midright", color="dim")
+            return
+        col = "fg" if v > 0.3 else "warn" if v > 0.15 else "alert"
+        p.rect(s, pygame.Rect(bar.x + 4, bar.y + 4, (bar.w - 8) * v, bar.h - 8), color=col, w=0)
+        p.text(s, f"{round(v * 100)}%", (S * 0.79, y), size=22, anchor="midright", color=col)
+
+def fmt_alt(m):
+    """Altitude for display: metres below 10 km, kilometres above."""
+    if m is None:
+        return "---"
+    return f"{m / 1000:.1f}KM" if abs(m) >= 10000 else f"{m:.0f}M"
+
+
+# ---------------------------------------------------------------------------
+class TestPage(Page):
+    """Live view of every MFD button and axis, for checking the mapping."""
+    name = "TEST"
+    raw_input = True
+
+    def labels(self):
+        return {2: "HIT\nTEST", 3: "MISL\nTEST"}
+
+    def on_osb(self, n):
+        if n == 2:
+            self.app.preview_alert("hit")
+        elif n == 3:
+            self.app.preview_alert("misl")
+    force_on = True  # stay readable even when the knob push blanks the display
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.events = deque(maxlen=5)
+        self._axis_logged = {}
+
+    def on_raw(self, e):
+        hw = self.app.hw
+        if e[0] == "button":
+            act = hw.button_action(e[1]) or "-"
+            self.events.appendleft(f"BTN {e[1] + 1:<3} {'DOWN' if e[2] else 'UP  '}  {act.upper()}")
+        elif e[0] == "axis":
+            a, v = e[1], e[2]
+            if abs(v - self._axis_logged.get(a, 9.0)) > 0.15:
+                self._axis_logged[a] = v
+                m = hw.axis_mapping(a)
+                self.events.appendleft(f"AXIS {a + 1:<2} {v:+.2f}  {m['action'].upper() if m else '-'}")
+
+    def draw(self, s):
+        p, hw = self.p, self.app.hw
+        S = s.get_width()
+        draw_title(self, s, "INPUT TEST")
+        joy = hw.mfd
+        if not joy:
+            p.text(s, "MFD NOT CONNECTED\n\nPLUG IN THE MFD'S OWN USB\nCABLE (THE DISPLAY CABLE\nONLY CARRIES VIDEO)",
+                   (S / 2, S * 0.42), size=22, color="warn")
+            others = [j.get_name()[:30].upper() for j in hw.joys.values()]
+            if others:
+                p.text(s, "OTHER CONTROLLERS:\n" + "\n".join(others[:5]), (S / 2, S * 0.70), size=16, color="dim")
+            return
+        vid, pid = vidpid(joy)
+        p.text(s, f"{joy.get_name()[:30].upper()}\nVID {vid:04X}  PID {pid:04X}", (S / 2, S * 0.205), size=16, color="dim")
+
+        n = joy.get_numbuttons()
+        cols = 16 if n > 64 else 8
+        x0, x1, y0 = S * 0.15, S * 0.85, S * 0.26
+        rows = max(1, math.ceil(n / cols))
+        cw = (x1 - x0) / cols
+        ch = min(S * 0.042, S * 0.30 / rows)
+        for b in range(n):
+            r, c = divmod(b, cols)
+            cell = pygame.Rect(x0 + c * cw + 2, y0 + r * ch + 2, cw - 4, ch - 4)
+            mapped = hw.button_action(b) is not None
+            if joy.get_button(b):
+                p.rect(s, cell, w=0)
+                p.text(s, str(b + 1), cell.center, size=13 if cols == 16 else 15, color=(0, 0, 0))
+            else:
+                p.rect(s, cell, color="fg" if mapped else "dim", w=1)
+                p.text(s, str(b + 1), cell.center, size=13 if cols == 16 else 15, color="fg" if mapped else "dim")
+
+        y = y0 + rows * ch + S * 0.02
+        for a in range(min(joy.get_numaxes(), 6)):
+            col_x = S * 0.15 if a % 2 == 0 else S * 0.52
+            yy = y + (a // 2) * S * 0.032
+            v = joy.get_axis(a)
+            m = hw.axis_mapping(a)
+            p.text(s, f"A{a + 1}", (col_x, yy), size=15, anchor="midleft", color="fg" if m else "dim")
+            bar = pygame.Rect(col_x + S * 0.05, yy - S * 0.008, S * 0.27, S * 0.016)
+            p.rect(s, bar, color="dim", w=1)
+            p.rect(s, pygame.Rect(bar.x + bar.w * (v + 1) / 2 - 2, bar.y - 2, 4, bar.h + 4), w=0)
+        y += math.ceil(min(joy.get_numaxes(), 6) / 2) * S * 0.032 + S * 0.02
+        for i, line in enumerate(self.events):
+            p.text(s, line, (S * 0.15, y + i * S * 0.028), size=15, anchor="topleft",
+                   color="fg" if i == 0 else "dim")
+
+
+# ---------------------------------------------------------------------------
+class CalPage(Page):
+    """Line the drawing up with the bezel window and the physical buttons.
+
+    The end buttons of the rows and columns each have a nudge pair right next to
+    them, so the label being moved is the one being lined up. Everything between
+    the ends (including the inner-button gaps) is spaced evenly."""
+    name = "CAL"
+    osb_ticks = False   # draws its own alignment ticks
+    STEPS = (1, 4, 16)  # pixels (at 768 px)
+    # osb -> (label, setting, which end, direction)
+    NUDGE = {
+        6: ("<", "row", 0, -1), 7: (">", "row", 0, +1),     # left end of top/bottom rows
+        9: ("<", "row", 1, -1), 10: (">", "row", 1, +1),    # right end
+        1: ("UP", "col", 0, -1), 2: ("DN", "col", 0, +1),   # top end of left/right columns
+        4: ("UP", "col", 1, -1), 5: ("DN", "col", 1, +1),   # bottom end
+    }
+    # osb -> (label, dx, dy): move the whole picture
+    PICTURE = {11: ("PIC\nUP", 0, -1), 12: ("PIC\nDN", 0, +1), 16: ("PIC>", +1, 0), 17: ("PIC<", -1, 0)}
+    FIXED = {3: "RSET", 13: "SAVE", 14: "IN-", 15: "IN+", 19: "BIG", 20: "SMAL"}
+
+    def on_enter(self):
+        self.step = 4
+        self.dirty = False
+        self.saved = self._current()
+
+    def _current(self):
+        cfg = self.app.cfg
+        return copy.deepcopy({"viewport": cfg["display"]["viewport"], "row": cfg["osb"]["row"],
+                              "col": cfg["osb"]["col"], "inset": cfg["osb"]["inset"]})
+
+    def on_leave(self):
+        """Leaving without SAVE puts the last saved calibration back."""
+        if self.dirty:
+            cfg, saved = self.app.cfg, copy.deepcopy(self.saved)
+            cfg["display"]["viewport"] = saved.pop("viewport")
+            cfg["osb"].update(saved)
+            self.dirty = False
+            self.app.popup_text("CHANGES DISCARDED")
+
+    def labels(self):
+        out = {n: v[0] for n, v in self.NUDGE.items()}
+        out.update({n: v[0] for n, v in self.PICTURE.items()})
+        out.update(self.FIXED)
+        out[8] = f"STEP {self.step}"
+        if self.dirty:
+            out[13] = ("SAVE", True, "warn")
+            out[18] = ("CNCL", False, "warn")  # = MENU, but throws the changes away
+        return out
+
+    def on_osb(self, n):
+        app, cfg = self.app, self.app.cfg
+        osb = cfg["osb"]
+        st = self.step
+        if n == 18:
+            app.goto("MENU")  # on_leave() discards the unsaved changes
+            return
+        if n == 8:
+            self.step = self.STEPS[(self.STEPS.index(self.step) + 1) % len(self.STEPS)]
+            return
+        if n == 13:
+            save_config(cfg)
+            self.dirty = False
+            self.saved = self._current()
+            app.popup_text("CALIBRATION SAVED")
+            return
+        if n in self.NUDGE:
+            _, key, end, d = self.NUDGE[n]
+            ends = [float(v) for v in app.osb_layout()[0 if key == "row" else 1]]
+            ends[end] = round(min(0.98, max(0.02, ends[end] + d * st / BASE)), 4)
+            if ends[1] - ends[0] < 0.2:
+                return
+            osb[key] = ends
+        elif n in self.PICTURE:
+            _, dx, dy = self.PICTURE[n]
+            x, y, S = app.viewport()
+            self._set_viewport(x + dx * st, y + dy * st, S)
+        elif n in (19, 20):
+            x, y, S = app.viewport()
+            d = st if n == 19 else -st
+            self._set_viewport(x - d // 2, y - d // 2, S + d)
+        elif n == 14:
+            osb["inset"] = max(0, osb["inset"] - st)
+        elif n == 15:
+            osb["inset"] = min(120, osb["inset"] + st)
+        elif n == 3:
+            cfg["display"]["viewport"] = None
+            for key in ("row", "col", "inset"):
+                osb[key] = list(DEFAULTS["osb"][key]) if key != "inset" else DEFAULTS["osb"][key]
+        else:
+            return
+        self.dirty = True
+
+    def _set_viewport(self, x, y, S):
+        pw, ph = self.app.panel_size
+        S = max(300, min(S, pw, ph))
+        self.app.cfg["display"]["viewport"] = [max(0, min(x, pw - S)), max(0, min(y, ph - S)), S]
+
+    def draw(self, s):
+        p, app = self.p, self.app
+        S = s.get_width()
+        lay = app.osb_layout()
+        p.rect(s, pygame.Rect(0, 0, S, S), w=3)
+        c, L = S / 2, S * 0.04
+        p.line(s, (c - L, c), (c + L, c))
+        p.line(s, (c, c - L), (c, c + L))
+        # long ticks = green buttons, short ticks = inner buttons in the gaps
+        for points, tl in (([osb_edge_point(n, S, lay) for n in range(1, 21)], S * 0.035),
+                           ([inner_edge_point(i, S, lay) for i in range(1, 17)], S * 0.015)):
+            for x, y, side in points:
+                end = {"L": (tl, y), "R": (S - tl, y), "T": (x, tl), "B": (x, S - tl)}[side]
+                p.line(s, (x, y), end, w=3)
+        draw_title(self, s, "CALIBRATION")
+        steps = ("1 PIC: MOVE THE PICTURE UNTIL THE\n"
+                 "  BORDER JUST TOUCHES THE BEZEL\n"
+                 "2 TOP ROW < >: PUT EACH END LABEL\n"
+                 "  NEXT TO ITS BUTTON\n"
+                 "3 LEFT SIDE UP/DN: SAME FOR THE\n"
+                 "  TOP AND BOTTOM ONES\n"
+                 "4 CHECK ALL FOUR SIDES, THEN SAVE")
+        p.text(s, steps, (S * 0.22, S * 0.21), size=15, anchor="topleft", color="dim")
+        (r0, r1), (c0, c1) = lay
+        x, y, size = app.viewport()
+        info = (f"ROWS  {r0:.3f} - {r1:.3f}\nCOLS  {c0:.3f} - {c1:.3f}\n"
+                f"VIEW  X {x}  Y {y}  SIZE {size}\nINSET {app.cfg['osb']['inset']}")
+        p.text(s, info, (S / 2, S * 0.60), size=17, anchor="midtop")
+        if self.dirty:
+            p.text(s, "UNSAVED: SAVE TO KEEP, CNCL TO UNDO", (S / 2, S * 0.79), size=17, color="warn")
+
+
+# ---------------------------------------------------------------------------
+class ShipPage(Page):
+    """Buttons that send key presses to Star Citizen, with ship status in the middle.
+    The buttons come from "sc_keys" in config.json."""
+    name = "SHIP"
+    FG_CHECK_S = 0.5
+    CONFIRM_S = 2.0      # second press of a "confirm" button must come within this
+    CONFIRM_MIN_S = 0.2  # ...and not so fast that it could be one press bouncing
+    HOLD_AFTER_S = 0.5   # keep a "hold" button down this long and its keys are held down too
+    ANNUN_ROWS = (("PWR", "WPN", "THR", "SHLD", "COOL"), ("RADR", "PROX", "HIT", "MISL"))  # QTM is on the HUD
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.history = deque(maxlen=8)   # (epoch, text, color) of keys sent
+        self.note = ("", "fg", -1.0)     # big centre message, until
+        self._next_fg = 0.0
+        self.fg_ok = False
+        self.armed = (None, -9.0)        # (button, when) of a "confirm" button's first press
+        self.hold = None                 # [button, when pressed, keys held yet?] of a "hold" button
+        self.choosing = None             # [button, choice (0 = first), seconds left] while its menu is up
+        self.switched_on = {}            # button -> when it last switched its system on
+        self.load()
+
+    def on_leave(self):
+        self.armed = (None, -9.0)
+        self.choosing = None
+        self._end_hold()
+
+    def _is_armed(self, n):
+        return self.armed[0] == n and self.app.t - self.armed[1] <= self.CONFIRM_S
+
+    @staticmethod
+    def button_id(key):
+        """Config key -> button: "4" -> 4 (green), "i4" -> "i4" (black, in a gap). None if unusable."""
+        key = str(key).strip().lower()
+        black = key.startswith("i")
+        try:
+            n = int(key[1:] if black else key)
+        except ValueError:
+            return None
+        if black:
+            return f"i{n}" if 1 <= n <= 16 and n != MISL_CLEAR_INNER else None
+        return n if 1 <= n <= 20 and n != 18 else None
+
+    def load(self):
+        self.binds = {}  # button -> (label, parsed keys or None, name, combo)
+        self.states = {}  # button -> telemetry state key shown as boxed when on
+        self.in_game = set()   # bound to the MFD button in Star Citizen itself: nothing to send
+        self.confirm = {}      # button -> "always" needs a second press, "off" only to switch off
+        self.holds = {}        # button -> text to show once its keys are being held down
+        self.on_foot = set()   # buttons that stay bright on foot and in EVA
+        self.choices = {}      # button -> [(parsed keys, combo), ...] picked from a small menu
+        self.unset = set()     # buttons that don't have a key yet
+        self.normal = {}       # button -> its own color's name, if it has one
+        self.symbols = {}      # button -> its own + / - style, if it has one
+        colors = self.app.paint.colors
+        for name in [c for c in colors if c.startswith("button ")]:
+            del colors[name]
+        try:
+            self.choose_s = max(0.3, min(5.0, float(self.app.cfg["sc_keys"].get("choose_s", 1.0))))
+        except (TypeError, ValueError):
+            self.choose_s = 1.0
+        for k, b in self.app.cfg["sc_keys"].get("buttons", {}).items():
+            n = self.button_id(k)
+            if n is None or not isinstance(b, dict):
+                log.warning("SHIP page: ignoring button %r (18 is MENU, i%d is MISL CLR)", k, MISL_CLEAR_INNER)
+                continue
+            combos = [str(b.get("keys", ""))]
+            if isinstance(b.get("choices"), list) and b["choices"]:
+                combos = [str(c) for c in b["choices"]]
+                if b.get("confirm") or b.get("hold") or b.get("in_game"):
+                    log.warning("SHIP page button %s: \"choices\" doesn't work with confirm, hold or in_game, "
+                                "so only the first one is used", k)
+                    combos = combos[:1]
+            combo = combos[0]
+            if b.get("confirm"):
+                self.confirm[n] = "off" if b["confirm"] == "off" else "always"
+            if b.get("on_foot"):
+                self.on_foot.add(n)
+            if b.get("hold"):
+                self.holds[n] = str(b["hold"]).upper()
+            if self._is_color(b.get("color")):
+                name = self.normal[n] = f"button {n}"
+                colors[name] = tuple(b["color"])
+                colors[f"{name}:dim"] = tuple(round(c * 0.55) for c in b["color"])
+            if b.get("symbol") in styles.CHOICES["plus_minus"]:
+                self.symbols[n] = b["symbol"]
+            if b.get("in_game"):
+                self.in_game.add(n)
+                parsed = []
+            elif not all(c.strip() for c in combos):
+                self.unset.add(n)
+                parsed = None
+            else:
+                try:
+                    every = [keys.parse(c) for c in combos]
+                    parsed = every[0]
+                    if len(every) > 1:
+                        self.choices[n] = list(zip(every, combos))
+                except ValueError as e:
+                    log.error("SHIP page button %s: %s", k, e)
+                    parsed, combo = None, ", ".join(combos)
+            label = str(b.get("label", "?"))
+            state = b.get("state")
+            if state is None:  # configs from before states existed: take the default's if it's the same key
+                d = DEFAULTS["sc_keys"]["buttons"].get(k, {})
+                state = d.get("state") if d.get("keys") == combo else None
+            self.binds[n] = (label, parsed, str(b.get("name", label.replace("\n", " "))).upper(), combo)
+            self.states[n] = state
+        self.groups = []       # (first, last) buttons of each bracket on the left or right side
+        for pair in self.app.cfg.get("ship_page", {}).get("groups", []):
+            ids = [self.button_id(x) for x in pair] if isinstance(pair, list) else []
+            if len(ids) == 2 and None not in ids:
+                self.groups.append(tuple(ids))
+            else:
+                log.warning("SHIP page: ignoring group %r", pair)
+
+    @staticmethod
+    def _is_color(c):
+        return isinstance(c, (list, tuple)) and len(c) == 3 and all(type(v) is int and 0 <= v <= 255 for v in c)
+
+    def reload(self):
+        """Use changed settings straight away, without losing a prompt or menu that still makes sense."""
+        self._end_hold()
+        self.load()
+        if self.armed[0] not in self.confirm:
+            self.armed = (None, -9.0)
+        if self.choosing is not None:
+            if self.choosing[0] not in self.choices:
+                self.choosing = None
+            else:
+                self.choosing[1] = min(self.choosing[1], len(self.choices[self.choosing[0]]) - 1)
+
+    def symbol_style(self, bid):
+        return self.symbols.get(bid) or self.app.style["plus_minus"]
+
+    def slider_parts(self, S):
+        return styles.slider_parts(self, S, self.app.osb_layout())
+
+    @property
+    def target(self):
+        return str(self.app.cfg["sc_keys"].get("send_to", "") or "")
+
+    def _game_active(self):
+        tgt = self.target
+        return not tgt or keys.foreground_exe() == tgt.lower()
+
+    def _needs_ship(self, n):
+        """True for a ship button while the game says you're on foot or in EVA. It's only dimmed:
+        its key is still sent."""
+        tel = self.app.tel
+        return n not in self.on_foot and tel.live and tel.locomotion in ("ON_FOOT", "EVA")
+
+    def _looks(self):
+        """Every button's (label, lit, color)."""
+        tel = self.app.tel
+        out = {}
+        blink = (self.app.t * 3.0) % 1 < 0.55
+        for n, (lab, parsed, _, _) in self.binds.items():
+            key = self.states.get(n)
+            if self._is_armed(n):              # waiting for the confirming press
+                if self.confirm.get(n) == "off" and not self.app.alerting:
+                    out[n] = (lab, True, "prompt_fill")
+                else:       # EJECT is always red
+                    out[n] = (lab, blink, "alert")
+                continue
+            if self.choosing is not None and self.choosing[0] == n:
+                color = "fg" if self.app.alerting else "prompt_fill"
+                out[n] = (lab.split("\n")[0] + f"\n{self.choosing[1] + 1}", True, color)   # its menu is up
+                continue
+            if tel.live and key and tel.transit_of(key):
+                out[n] = (lab, blink, "warn")      # gear / VTOL moving: blinking amber box
+                continue
+            on = bool(tel.live and key and tel.state_of(key))
+            color = self.normal.get(n, "fg")
+            if n in self.unset:
+                color = "dim"
+            elif parsed is None:
+                color = "alert"
+            elif self._needs_ship(n) and not on:
+                color = f"{color}:dim" if n in self.normal else "dim"
+            out[n] = (lab, on, color)
+        return out
+
+    def labels(self):
+        return {n: look for n, look in self._looks().items() if isinstance(n, int)}
+
+    def inner_labels(self):
+        return {int(n[1:]): look for n, look in self._looks().items() if isinstance(n, str)}
+
+    def on_osb(self, n):
+        self._press(n)
+
+    def on_inner(self, i):
+        self._press(f"i{i}")
+
+    def _is_on(self, n):
+        """Is this button's system on? None = can't tell. It counts as on just after being switched
+        on, because telemetry takes a moment to catch up."""
+        if self.app.t - self.switched_on.get(n, -99.0) < self.CONFIRM_S:
+            return True
+        tel, key = self.app.tel, self.states.get(n)
+        return tel.state_of(key) if tel.live and key else None
+
+    def _press(self, n):
+        b = self.binds.get(n)
+        if not b:
+            return
+        _, parsed, name, combo = b
+        armed = self._is_armed(n)
+        first_press = self.armed[1]
+        self._end_hold()
+        if self.choosing is not None and self.choosing[0] != n:
+            self.choosing = None        # pressing any other button cancels the menu
+        if not armed:
+            self.armed = (None, -9.0)   # pressing any other button cancels an armed one
+        if n in self.in_game:
+            return  # Star Citizen reads this MFD button directly; the label flash is enough
+        if n in self.unset:
+            self._say(f"{name}\nNO KEY SET", "warn")
+            return
+        if parsed is None:
+            self._say(f"{name}\nUNKNOWN KEY {combo.upper()}", "alert")
+            return
+        if not self._game_active():
+            self._say("NOT SENT - GAME NOT ACTIVE", "warn")
+            self.history.append((time.time(), f"NOT SENT: {name}", "warn"))
+            self.armed = (None, -9.0)
+            self.choosing = None
+            return
+        if n in self.choices:
+            self._choose(n)
+            return
+        confirm = self.confirm.get(n)
+        on = self._is_on(n) if confirm == "off" else None
+        if armed and confirm == "off" and on is False:
+            # something else switched it off since the first press; sending now would turn it back on
+            self.armed = (None, -9.0)
+            self._say(f"{name} ALREADY OFF", "warn")
+            return
+        # "off" also asks when telemetry can't say whether it's on: better one press too many
+        if confirm == "always" or (confirm == "off" and on is not False):
+            if not armed:
+                self.armed = (n, self.app.t)
+                self._say(f"{name}{' OFF' if on else ''}? PRESS AGAIN", "prompt" if confirm == "off" else "alert",
+                          self.CONFIRM_S)
+                return
+            if self.app.t - first_press < self.CONFIRM_MIN_S:
+                return  # one press bouncing, not a deliberate second press
+            self.armed = (None, -9.0)
+            self.switched_on.pop(n, None)
+        elif confirm == "off":
+            self.switched_on[n] = self.app.t
+        self._send(parsed, combo, name)
+        if n in self.holds:
+            self.hold = [n, self.app.t, False]
+
+    def _send(self, parsed, combo, name):
+        self.app.keys.send(parsed)
+        log.info("sent %s (%s)", combo, name)
+        self._say(name, "fg")
+        self.history.append((time.time(), f"> {name}", "fg"))
+
+    def _choose(self, n):
+        """A "choices" button (turrets): the first press opens a menu with the first choice selected, and
+        each press after that moves to the next one, then back to the first. Only the choice that's
+        selected when the time runs out is sent."""
+        if self.choosing is None:
+            self.choosing = [n, 0, self.choose_s]
+            self.note = ("", "fg", -1.0)
+            self.app.popup = None
+        else:
+            self.choosing[1] = (self.choosing[1] + 1) % len(self.choices[n])
+            self.choosing[2] = self.choose_s
+
+    def _send_choice(self):
+        n, i, _ = self.choosing
+        self.choosing = None
+        parsed, combo = self.choices[n][i]
+        name = f"{self.binds[n][2]} {i + 1}"
+        if self._game_active():
+            self._send(parsed, combo, name)
+        else:       # you've switched to another window since opening the menu
+            self._say("NOT SENT - GAME NOT ACTIVE", "warn")
+            self.history.append((time.time(), f"NOT SENT: {name}", "warn"))
+
+    @property
+    def menu(self):
+        if self.choosing is None:
+            return None
+        n, i, left = self.choosing
+        return self.binds[n][2], [str(k + 1) for k in range(len(self.choices[n]))], i, left / self.choose_s
+
+    def _update_hold(self):
+        """A "hold" button taps its keys when pressed. Kept down, it then holds them too, which the
+        game treats as a different command (one pip -> max or min)."""
+        n, since, holding = self.hold
+        act = f"inner{n[1:]}" if isinstance(n, str) else f"osb{n}"
+        if act not in self.app.held:      # let go (a mouse click in the preview never counts as held)
+            self._end_hold()
+        elif not holding and self.app.t - since >= self.HOLD_AFTER_S:
+            if not self._game_active():
+                self._end_hold()
+                return
+            self.app.keys.hold(self.binds[n][1], ok=self._game_active)
+            log.info("holding %s (%s)", self.binds[n][3], self.holds[n])
+            self._say(self.holds[n], "fg")
+            self.hold[2] = True
+
+    def _end_hold(self):
+        if self.hold is not None:
+            if self.hold[2]:
+                self.app.keys.release()
+            self.hold = None
+
+    def _say(self, text, color, secs=1.5):
+        self.note = (text, color, self.app.t + secs)
+        self.app.popup = None      # they share a spot, so the newest message replaces the last one
+
+    @property
+    def prompting(self):
+        return self.choosing is not None or (self._is_armed(self.armed[0]) and self.app.t < self.note[2])
+
+    def update(self, dt):
+        if self.hold is not None:
+            self._update_hold()
+        if self.choosing is not None:
+            self.choosing[2] -= min(dt, 0.1)     # a hiccup mustn't cut off a press that's on its way
+            if self.choosing[2] <= 0:
+                self._send_choice()
+        if self.app.t >= self._next_fg:
+            self._next_fg = self.app.t + self.FG_CHECK_S
+            self.fg_ok = self._game_active()
+
+    GROUP_LEVEL = 0.7    # brightness of the group lines, compared with the dim color
+
+    def _draw_groups(self, s):
+        """Join the marks of side buttons that belong together with a thin line near the screen edge.
+        Label widths don't matter there, so the lines always line up and match on both sides.
+        styles.py draws the other group styles."""
+        if self.app.style["groups"] != "edge_line":
+            styles.draw_groups(self, s, self.app.style["groups"])
+            return
+        S, lay = s.get_width(), self.app.osb_layout()
+        for pair in self.groups:
+            (x, y0, side), (_, y1, other) = (
+                inner_edge_point(int(b[1:]), S, lay) if isinstance(b, str) else osb_edge_point(b, S, lay)
+                for b in pair)
+            if side == other and side in "LR":
+                self.draw_edge_line(s, y0, y1, x, side)
+
+    def draw_edge_line(self, s, y0, y1, x, side):
+        p = self.p
+        color = tuple(int(c * self.GROUP_LEVEL) for c in p.color("dim"))
+        w, end = p.px(1), p.px(EDGE_LINE_PX)
+        top, bottom = round(min(y0, y1)), round(max(y0, y1))
+        left = round(x) + end - w if side == "L" else round(x) - end
+        pygame.draw.rect(s, color, (left, top - 1, w, bottom - top + 2))
+
+    # Layout: everything above BOTTOM_Y is clear of the joystick in front of the MFD;
+    # the strip below it only holds things you lean over to check (hangar, server).
+    BOTTOM_Y = 0.66
+    LIT = ("minor", "major", "minor_flash", "major_flash")
+
+    def draw(self, s):
+        p, tel = self.p, self.app.tel
+        S = s.get_width()
+        gl = self.app.gamelog.state() if self.app.gamelog is not None else None
+        self._draw_groups(s)
+        # the ship comes from telemetry only (Game.log can't tell which one is yours)
+        if tel.live and tel.ship:
+            p.text(s, tel.ship[:24], (S / 2, S * 0.108), size=28, color="info")
+        self._draw_zone(s, gl)
+        p.dotted(s, (S * 0.22, S * 0.26), (S * 0.78, S * 0.26))
+
+        if tel.live and tel.ship:
+            self._draw_warnings(s, tel)
+        elif not tel.live:
+            status = self.app.game_tlm.status if self.app.game_tlm is not None else "OFF"
+            p.text(s, f"NO TELEMETRY\n{status}", (S / 2, S * 0.36), size=24, color="dim")
+
+        if self.target and not self.fg_ok:
+            p.text(s, "BUTTONS PAUSED: GAME NOT ACTIVE", (S / 2, S * 0.555), size=22, color="warn", fill=True)
+        text, color, until = self.note   # what a button just sent, or a PRESS AGAIN prompt
+        if color == "prompt" and self.app.alerting:
+            color = "alert"
+        if self.app.t < until and not self.app.popup_showing:
+            p.text(s, text, (S / 2, S * 0.61), size=28, color=color, fill=True, box=True)
+        self._draw_bottom(s, gl)
+
+    def _draw_zone(self, s, gl):
+        """Where you are, then what applies there (zones from Game.log, air, temperature and LANDED
+        from telemetry). On the second line everything has a fixed spot. Only what's on gets a tile:
+        dim means "off", and a spot is left empty when the app can't tell."""
+        p, tel = self.p, self.app.tel
+        S = s.get_width()
+        log_ok = gl is not None and self.app.gamelog.path is not None
+        size, pad = 22, p.px(14)       # status tiles: text size, and how much wider than the text
+
+        if not log_ok:
+            place, color = "GAME.LOG NOT FOUND", "dim"
+        elif gl.jurisdiction:
+            lawless = any(word in gl.jurisdiction for word in ("UNGOVERNED", "LAWLESS"))
+            place, color = gl.jurisdiction[:26], "warn" if lawless else "info"
+        else:
+            place, color = "", "info"      # unknown: leave it empty
+        landed = tel.live and tel.landed
+        landed_w = p.measure("LANDED", size)[0] + pad
+        extra = landed_w + (p.px(16) if place else 0) if landed else 0
+        place_size = 26
+        while place_size > 16 and p.measure(place, place_size)[0] + extra > S * 0.74:
+            place_size -= 1            # a very long name gets smaller instead of being cut off
+        place_w = p.measure(place, place_size)[0]
+        x, y = (S - place_w - extra) / 2, S * 0.155
+        if place:
+            caps_text(self, s, place, (x, y), place_size, color, "midleft")
+        if landed:
+            status_tile(self, s, "LANDED", "info", x + place_w + extra - landed_w / 2, y, landed_w, p.px(34), size)
+
+        spots = [None, None, None]     # (text, color, on)
+        if log_ok:
+            spots[:2] = [("ARMISTICE", "info", gl.armistice), ("MONITORED", "info", gl.monitored)]
+        if tel.live and tel.breathable is not None:
+            spots[2] = ("BREATHABLE", "info", True) if tel.breathable else ("NO AIR", "alert", True)
+        gap = p.px(8)
+        w = p.measure("BREATHABLE", size)[0] + pad
+        temp_w = p.measure("-100°C", size)[0] + p.px(4)
+        x, y = (S - 3 * w - temp_w - 3 * gap) / 2, S * 0.2156
+        for spot in spots:
+            if spot is not None:
+                text, color, on = spot
+                if on:
+                    status_tile(self, s, text, color, x + w / 2, y, w, p.px(34), size)
+                else:
+                    caps_text(self, s, text, (x + w / 2, y), size, "dim")
+            x += w + gap
+        # the game can send impossible numbers when it has no reading (it does for altitude): leave those out
+        if tel.live and tel.ext_temp is not None and abs(tel.ext_temp) < 1000:
+            temp = round(tel.ext_temp)
+            caps_text(self, s, f"{temp}°C", (x + temp_w / 2, y), size, temp_color(p, temp))
+
+    def _draw_warnings(self, s, tel):
+        """Only what needs attention, big: lit caution lights and anything powered off."""
+        p = self.p
+        S = s.get_width()
+        lit = [(n, caution_style(tel.annun.get(n), n)) for row in self.ANNUN_ROWS for n in row]
+        lit = [x for x in lit if x[1] in self.LIT]
+        # GRAV is left out: small ships have no gravity generator, so it always reads off
+        off = [k for k, v in tel.power.items() if v is False and k != "GRAV"]
+        if "EMIT" in off:   # shield generator + emitters are one thing to you: show them as SHLD
+            off.remove("EMIT")
+            if "SHLD" not in off:
+                off.append("SHLD")
+        if tel.nav and "SHLD" in off:
+            off.remove("SHLD")           # the game turns the shields off in NAV mode, so nothing's wrong
+        if tel.quantum:
+            # You don't use thrusters in a jump, and the game can report them as faulty until you arrive.
+            # A real problem shows up again then.
+            lit = [x for x in lit if x[0] != "THR"]
+            off = [k for k in off if k != "THR"]
+        cautions = [lit[i:i + 5] for i in range(0, len(lit), 5)]
+        if tel.power.get("PWR") is False:
+            # the whole ship is switched off on purpose: one calm line, not a red list of everything
+            y = self._draw_rows(s, cautions, [], [])
+            p.text(s, "POWERED DOWN", (S / 2, y + p.px(20) if lit else S * 0.37), size=30, color="dim")
+            return
+        assists = self._assist_warnings(tel)
+        # decoupled is a normal way to fly, not a fault: a green status that doesn't
+        # stop the page saying SYSTEMS NORMAL
+        status = [("DECOUPLED", "status")] if tel.power.get("THR") and tel.ifcs.get("CPLD") is False else []
+        if not lit and not off and not assists:
+            p.text(s, "SYSTEMS NORMAL", (S / 2, S * 0.37), size=24, color="dim")
+            if status:
+                word_row(self, s, status, S * 0.445, size=30)
+            return
+        # wrap the powered-off list, 4 per line, so a long one never runs into the side button labels
+        faults = [[(" ".join(off[i:i + 4]) + (" OFF" if i + 4 >= len(off) else ""), "fault")]
+                  for i in range(0, len(off), 4)]
+        self._draw_rows(s, cautions, faults, status + assists)
+
+    # (caution size, size of everything else, gap between rows), from roomiest to tightest
+    ROW_LAYOUTS = ((32, 30, 10), (30, 28, 6), (28, 26, 4), (24, 22, 3))
+    FEW_CAUTIONS = (42, 30, 10)      # used first when there are only one to three cautions
+
+    def _draw_rows(self, s, cautions, faults, others):
+        """Stack the warnings between the divider and the BUTTONS PAUSED line, using the first layout
+        that fits. Returns the y just below them."""
+        p, S = self.p, s.get_width()
+        top, end = S * 0.26 + p.px(12), S * 0.535
+        few = len(cautions) == 1 and len(cautions[0]) <= 3
+        for big, small, gap in ((self.FEW_CAUTIONS,) if few else ()) + self.ROW_LAYOUTS:
+            rows = [(r, big) for r in cautions]
+            rows += [(r, small) for r in faults + fit_rows(self, others, small, S * 0.68)]
+            heights = [row_height(self, r, size) for r, size in rows]
+            if top + sum(heights) + p.px(gap) * (len(rows) - 1) <= end:
+                break
+        y = top
+        for (row, size), h in zip(rows, heights):
+            word_row(self, s, row, y + h / 2, size=size)
+            y += h + p.px(gap)
+        return y
+
+    def _assist_warnings(self, tel):
+        """Flight assists that differ from your defaults (amber). Only once the thrusters are on, and
+        not in quantum travel, when the game changes them itself."""
+        if not tel.power.get("THR") or not tel.ifcs or tel.quantum:
+            return []
+        out = []
+        wanted = self.app.cfg.get("ship_page", {}).get("assist_defaults", {})
+        for name, want in wanted.items():
+            cur = tel.ifcs.get(name)
+            if cur is not None and bool(cur) != bool(want):
+                out.append((f"{name} {'ON' if cur else 'OFF'}", "minor"))
+        return out
+
+    def _draw_bottom(self, s, gl):
+        """Behind the joystick: exec hangar and the server line."""
+        p = self.p
+        S = s.get_width()
+        p.dotted(s, (S * 0.22, S * 0.655), (S * 0.78, S * 0.655))
+        hg = self.app.hangar
+        if hg is not None:
+            st = hg.state()
+            word_row(self, s, [("EXEC HANGAR", "off"),
+                               ("ONLINE", "plain") if st["online"] else ("OFFLINE", "soft_alert"),
+                               (hangar.format_countdown(st["remaining_s"]), "soft_warn" if hangar_closing(self, st) else "off")],
+                     S * 0.70, size=24)
+            draw_hangar_lights(self, s, st["lights"], S * 0.733, S * 0.05, S * 0.02, S * 0.014)
+        if gl is not None and self.app.gamelog.path is not None:
+            live = self.app.gamelog.running and not gl.quit
+            if gl.joined_at and live:
+                server = f"{gl.region} · {hangar.format_countdown(time.time() - gl.joined_at)}"
+            elif gl.joined_at:
+                server = f"{gl.region} · LAST SESSION"
+            else:
+                server = "NOT ON A SERVER" if live else "GAME NOT RUNNING"
+            p.text(s, server, (S / 2, S * 0.795), size=20, color="dim")
+
+def _clock(epoch):
+    """Local time for feed lines, 12-hour like the corner clock."""
+    return time.strftime("%I:%M", time.localtime(epoch)).lstrip("0").rjust(5)
+
+
+URGENT = ("HIT", "MISL")  # hard to notice in game: always red and blinking when lit
+
+
+def caution_style(state, name=""):
+    """Caution light state -> word_row style: dim box = normal, amber = minor, red = major.
+    HIT and MISL blink red whenever they're lit at all."""
+    state = state or "UNSPECIFIED"
+    if name in URGENT and (state.startswith("MAJOR") or state.startswith("MINOR")):
+        return "major_flash"
+    if state.startswith("MAJOR"):
+        return "major_flash" if state.endswith("FLASHING") else "major"
+    if state.startswith("MINOR"):
+        return "minor_flash" if state.endswith("FLASHING") else "minor"
+    return "nominal" if state == "NOMINAL" else "off"
+
+
+def caps_text(page, s, text, pos, size, color="info", anchor="center"):
+    """Text with its capitals centred on pos, rather than the whole line including letter tails."""
+    p = page.p
+    return p.text(s, text, (pos[0], pos[1] - p.cap_shift(p.px(size))), size=size, color=color, anchor=anchor)
+
+
+WORD_PAD, WORD_GAP = 20, 12   # space each word takes beyond its text, and the least between two
+
+
+def fit_rows(page, items, size, width):
+    """Split word_row items into as many rows as it takes to keep each within width (pixels)."""
+    p, rows, used = page.p, [], 0
+    for item in items:
+        w = p.measure(item[0], size)[0] + p.px(WORD_PAD)
+        if rows and used + p.px(WORD_GAP) + w <= width:
+            rows[-1].append(item)
+            used += p.px(WORD_GAP) + w
+        else:
+            rows.append([item])
+            used = w
+    return rows
+
+
+# Outside temperature (°C) and its color, blended in between: blue, light blue, green, amber, orange, red. The
+# ends are the game's coldest and hottest places (Terminus and Pyro I). An undersuit is rated for -30 to 60.
+TEMP_COLORS = ((-154, (110, 160, 255)), (-60, (90, 220, 255)), (0, "info"), (40, "info"), (90, "warn"),
+               (225, (255, 120, 40)), (300, "alert"))
+
+
+def temp_color(p, temp):
+    """The color for an outside temperature, blended smoothly between TEMP_COLORS."""
+    if temp <= TEMP_COLORS[0][0]:
+        return p.color(TEMP_COLORS[0][1])
+    for (low, a), (high, b) in zip(TEMP_COLORS, TEMP_COLORS[1:]):
+        if temp <= high:
+            k = (temp - low) / (high - low)
+            return tuple(round(x + (y - x) * k) for x, y in zip(p.color(a), p.color(b)))
+    return p.color(TEMP_COLORS[-1][1])
+
+
+def status_tile(page, s, text, color, cx, y, w, h, size):
+    """Dark tile for a status that applies (green) or something wrong (red). It's darker than a lit
+    button, so the two don't look alike. Red gets a darker fill, so its text stands out more."""
+    p = page.p
+    r = pygame.Rect(round(cx - w / 2), 0, round(w), h)
+    r.centery = round(y)
+    fill = 0.18 if color == "alert" else 0.28
+    p.tile(s, r, tuple(int(c * fill) for c in p.color(color)))
+    p.tile(s, r, tuple(int(c * 0.85) for c in p.color(color)), w=1)
+    caps_text(page, s, text, (cx, y), size, color)
+
+
+def tile_height(page, size):
+    return page.p.px(size + 9)
+
+
+def row_height(page, items, size):
+    """Height of a word_row, including its tiles or double borders."""
+    text_h = page.p.measure("H", size)[1]
+    return max(tile_height(page, size) if style in ("status", "fault") else text_h + 3 * page.p.px(4)
+               for _, style in items)
+
+
+def word_row(page, s, items, y, size=20, width=0.62):
+    """Draw a row of words with their capitals centred on y. items: (text, style), where style is
+    on (boxed, bright), off (dim), plain (bright, no box), nominal (dim box), alert (red text),
+    soft_alert / soft_warn (softer red / amber text), status / fault (dark green / red tile), minor / major (filled
+    amber / red with a double border) and *_flash (blinking)."""
+    p = page.p
+    S = s.get_width()
+    pad = p.px(WORD_PAD)
+    widths = [p.measure(t, size)[0] + pad for t, _ in items]
+    n = len(items)
+    gap = min(p.px(28), max(p.px(WORD_GAP), (S * width - sum(widths)) / max(1, n - 1))) if n > 1 else 0
+    x = S / 2 - (sum(widths) + gap * (n - 1)) / 2
+    blink = (page.app.t * 2.5) % 1 < 0.6
+    for (text, style), w in zip(items, widths):
+        pos = (x + w / 2, y - p.cap_shift(p.px(size)))
+        if style in ("minor", "major", "minor_flash", "major_flash"):
+            col = "warn" if style.startswith("minor") else "alert"
+            lit = blink or not style.endswith("flash")
+            p.text(s, text, pos, size=size, color=col, inverse=lit, box=not lit, double=True)
+        elif style in ("status", "fault"):
+            status_tile(page, s, text, "info" if style == "status" else "alert", x + w / 2, y, w,
+                        tile_height(page, size), size)
+        elif style == "on":
+            p.text(s, text, pos, size=size, color="info", box=True)
+        elif style == "nominal":
+            p.text(s, text, pos, size=size, color="dim", box=True)
+        elif style == "alert":
+            p.text(s, text, pos, size=size, color="alert")
+        elif style == "soft_alert":
+            soft_text(page, s, text, pos, size)
+        elif style == "soft_warn":
+            soft_text(page, s, text, pos, size, "warn", SOFT_WARN)
+        elif style == "plain":
+            p.text(s, text, pos, size=size, color="info")
+        else:
+            p.text(s, text, pos, size=size, color="dim")
+        x += w + gap
+
+
+# exec hangar brightness, compared with the rest of the page
+SOFT_TEXT, SOFT_LIGHT, SOFT_WARN = 0.7, 0.6, 0.85
+
+
+def soft_text(page, s, text, pos, size, color="alert", level=SOFT_TEXT):
+    """Text that's less bright than a real warning in the same color."""
+    r = page.p.text(s, text, pos, size=size, color=color)
+    page.app.soften(r, level)
+
+
+def hangar_closing(page, st):
+    return hangar.closing_soon(st, page.app.cfg["hangar"].get("closing_soon_min", 30))
+
+
+def draw_hangar_lights(page, s, lights, y, w, h, gap):
+    """The site's 5 lights: green is filled, red and empty are hollow. Red and green are less
+    bright than warnings and lit buttons."""
+    p = page.p
+    x0 = s.get_width() / 2 - (5 * w + 4 * gap) / 2
+    for i, light in enumerate(lights):
+        r = pygame.Rect(x0 + i * (w + gap), y, w, h)
+        if light == "green":
+            p.tile(s, r, color="fg", cut=4)
+        else:
+            p.tile(s, r, color="alert" if light == "red" else "dim", w=2, cut=4)
+        if light in ("green", "red"):
+            page.app.soften(r.inflate(p.px(8), p.px(8)), SOFT_LIGHT)
+
+
+def draw_hangar(page, s, y0):
+    """Executive hangar (PYAM) status block, like exec.xyxyll.com, starting at y0."""
+    p, hg = page.p, page.app.hangar
+    S = s.get_width()
+    st = hg.state()
+    p.text(s, "EXEC HANGAR", (S / 2, y0), size=24, color="dim")
+    if st["online"]:
+        p.text(s, "ONLINE", (S / 2, y0 + S * 0.057), size=40)
+    else:
+        soft_text(page, s, "OFFLINE", (S / 2, y0 + S * 0.057), 40)
+    p.text(s, f"NEXT {hangar.format_countdown(st['remaining_s'])}", (S / 2, y0 + S * 0.117), size=28,
+           color="warn" if hangar_closing(page, st) else "fg")
+    draw_hangar_lights(page, s, st["lights"], y0 + S * 0.154, S * 0.068, S * 0.028, S * 0.018)
+    if hg.error:
+        p.text(s, "SCHEDULE UPDATE FAILED", (S / 2, y0 + S * 0.205), size=16, color="warn")

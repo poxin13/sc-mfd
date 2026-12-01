@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+# your own settings and panels
+my-setup/
+*.log
+*.tmp
+telemetry_schema*.json
+hangar_cache.json
