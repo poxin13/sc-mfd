@@ -119,6 +119,7 @@ tests/          run each with python
   test_mirror.py    Show on MFD, saved panels, the tray menu, and running one app at a time
   test_start.py     starts the whole app, and uses Show on MFD with the real editor
   test_switch.py    switching, with stand-ins for both apps (takes about 2 minutes)
+  test_update.py    a newer editor replacing an older one
   check_my_panel.py    compares a panel that's been through the editor with an earlier record
 ```
 
