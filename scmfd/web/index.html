@@ -40,6 +40,8 @@
         <div class="mfd" id="mfd">
           <div class="glass" id="glass">
             <canvas id="screen" width="756" height="756" role="img" aria-label="Live preview of the MFD screen"></canvas>
+            <div class="shade" id="shade" hidden></div>
+            <div class="boxes" id="boxes" hidden></div>
             <div class="outline" id="outline" hidden></div>
           </div>
         </div>
@@ -52,6 +54,7 @@
     <aside class="side" aria-label="Settings">
       <div class="tabs" role="tablist" id="tabs">
         <button type="button" role="tab" id="tab-button" aria-controls="pane" data-tab="button">Button</button>
+        <button type="button" role="tab" id="tab-widgets" aria-controls="pane" data-tab="widgets">Widgets</button>
         <button type="button" role="tab" id="tab-style" aria-controls="pane" data-tab="style">Style</button>
         <button type="button" role="tab" id="tab-colors" aria-controls="pane" data-tab="colors">Colors</button>
         <button type="button" role="tab" id="tab-groups" aria-controls="pane" data-tab="groups">Groups</button>

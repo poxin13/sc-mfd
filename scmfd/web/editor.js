@@ -291,8 +291,9 @@ function buildMfd() {
     node.addEventListener("keyup", (e) => letGo(`key ${e.key}`));
     $("mfd").append(node);
   }
+  $("glass").addEventListener("pointerdown", startDrag);
   $("glass").addEventListener("click", (e) => {
-    if (mode !== "edit") return;
+    if (mode !== "edit" || tab === "widgets") return;
     const box = $("glass").getBoundingClientRect();
     const px = (e.clientX - box.left) / box.width;
     const py = (e.clientY - box.top) / box.height;
@@ -371,6 +372,7 @@ function showKeys() {
     outline.style.width = `${w + 1.4}%`;
     outline.style.height = `${h + 1.4}%`;
   }
+  showBoxes();
 }
 
 // ---- situations and messages ---------------------------------------------------------------
@@ -454,7 +456,7 @@ function goTo(where) {
   const [kind, name] = where.split(" ");
   if (mode === "try") setMode("edit");
   if (kind === "button") return choose(name);
-  tab = { color: "colors", colors: "colors", groups: "groups", style: "style" }[kind] || tab;
+  tab = { color: "colors", colors: "colors", groups: "groups", style: "style", widgets: "widgets" }[kind] || tab;
   return draw();
 }
 
@@ -484,6 +486,7 @@ function draw() {
   const typing = active?.matches('textarea, input[type="text"]') ? [active.selectionStart, active.selectionEnd] : null;
   const scrolled = pane.dataset.shows === `${mode} ${tab} ${selected}` ? pane.scrollTop : 0;
   document.body.classList.toggle("editing", mode === "edit");
+  document.body.classList.toggle("arranging", mode === "edit" && tab === "widgets");
   $("mode-edit").setAttribute("aria-pressed", String(mode === "edit"));
   $("mode-try").setAttribute("aria-pressed", String(mode === "try"));
   $("tabs").hidden = mode === "try";
@@ -493,7 +496,7 @@ function draw() {
     node.tabIndex = open ? 0 : -1;
     if (open) pane.setAttribute("aria-labelledby", node.id);
   }
-  const parts = mode === "try" ? tryPane() : { button: buttonPane, style: stylePane, colors: colorsPane, groups: groupsPane }[tab]();
+  const parts = mode === "try" ? tryPane() : { button: buttonPane, widgets: widgetsPane, style: stylePane, colors: colorsPane, groups: groupsPane }[tab]();
   pane.replaceChildren(...parts.filter(Boolean));
   pane.dataset.shows = `${mode} ${tab} ${selected}`;
   pane.scrollTop = scrolled;
@@ -511,9 +514,10 @@ const problemLine = () => el("p", { className: "error", role: "alert", hidden: t
 
 // ---- one button
 const TYPES = [["press", "Press"], ["hold", "Tap or hold"], ["twice", "Press twice"], ["menu", "Menu"],
-  ["label", "Label only (the game reads this button)"]];
+  ["label", "Label only (the game reads this button)"], ["stopwatch", "Stopwatch (on the MFD only)"]];
 
 function typeOf(b) {
+  if (b.action) return "stopwatch";
   if (b.in_game) return "label";
   if (b.choices) return "menu";
   if (b.hold) return "hold";
@@ -522,9 +526,13 @@ function typeOf(b) {
 
 function setType(b, type) {
   const combo = b.choices ? b.choices[0] : b.keys || "";
-  for (const k of ["in_game", "choices", "hold", "confirm", "keys"]) delete b[k];
+  for (const k of ["in_game", "choices", "hold", "confirm", "keys", "action"]) delete b[k];
   if (type === "menu") b.choices = [combo, ""];
-  else b.keys = type === "label" ? "" : combo;
+  else b.keys = type === "label" || type === "stopwatch" ? "" : combo;
+  if (type === "stopwatch") {
+    b.action = "stopwatch";
+    delete b.state;
+  }
   if (type === "label") b.in_game = true;
   if (type === "hold") b.hold = `HOLDING ${b.name || words(b)}`.slice(0, info.limits.name).trim();
   if (type === "twice") b.confirm = true;
@@ -544,10 +552,10 @@ function applyPreset(key, id) {
   const hadKeys = before && (before.choices || [before.keys]).some(Boolean);
   change((p) => {
     const b = { ...structuredClone(preset.button), preset: id };
-    if (!b.choices && !b.in_game) b.keys = "";
+    if (!b.choices) b.keys = "";
     if (same) {                          // putting a preset back the way it was keeps its keys
       if (b.choices && before.choices) b.choices = before.choices;
-      else if (!b.in_game && before.keys) b.keys = before.keys;
+      else if (!b.in_game && !b.action && before.keys) b.keys = before.keys;
     }
     if (before?.color) b.color = before.color;
     p.buttons[key] = b;
@@ -624,12 +632,12 @@ function buttonPane() {
           }, "Remove")))),
       b.choices.length < info.limits.choices
         && el("div", {}, button("Add a choice", () => edit((x) => { x.choices.push(""); }, { again: true })))));
-  } else if (type !== "label") {
+  } else if (type !== "label" && type !== "stopwatch") {
     parts.push(el("div", { className: "field" }, el("span", { className: "name" }, "Keys"),
       keysField("keys", b.keys, "Keys", (v) => edit((x) => { x.keys = v; }, { again: true }))));
   }
 
-  parts.push(field("Status light", select([["", "None"], ...Object.entries(info.states).map(([k, s]) => [k, s.title])], b.state || "",
+  if (type !== "stopwatch") parts.push(field("Status light", select([["", "None"], ...Object.entries(info.states).map(([k, s]) => [k, s.title])], b.state || "",
     (v) => edit((x) => { if (v) x.state = v; else delete x.state; }, { again: true }), "state")));
   if (isArrow(b)) {
     parts.push(field("Arrow style", select([["", `Same as the panel (${info.styles.plus_minus[panel.style.plus_minus]})`],
@@ -651,7 +659,7 @@ function buttonPane() {
         type: "button", className: "plain", hidden: !b.color, data: { name: "own-color" },
         on: { click: () => edit((x) => { delete x.color; }, { again: true }) },
       }, "Use main color"))));
-  parts.push(el("label", { className: "check" }, el("input", {
+  if (type !== "stopwatch") parts.push(el("label", { className: "check" }, el("input", {
     type: "checkbox", checked: Boolean(b.on_foot), data: { name: "on_foot" },
     on: { change: (e) => edit((x) => { if (e.target.checked) x.on_foot = true; else delete x.on_foot; }, { again: true }) },
   }), "Stays bright on foot"));
@@ -669,8 +677,14 @@ function doesBox(b) {
   const list = [];
   const type = typeOf(b);
   const combos = b.choices || [b.keys];
+  if (type === "stopwatch") {
+    list.push("Press to start or stop the stopwatch. Keep it down for a second to reset it.",
+      "Lit while the stopwatch runs", "Nothing is sent, so it works on foot and while the game isn't active");
+    if (!Object.values(panel.widgets).flat().some((w) => w.type === "stopwatch")) list.push("To see its time, add the Stopwatch widget");
+  }
   const shown = (c) => prettyCombo(c).join(" + ");
-  if (type === "label") list.push("The MFD sends nothing. Star Citizen reads this button itself.");
+  if (type === "stopwatch") ;      // explained above
+  else if (type === "label") list.push("The MFD sends nothing. Star Citizen reads this button itself.");
   else if (!combos.every(Boolean)) list.push(type === "menu" ? "Sends nothing until every choice has keys" : "Sends nothing until it has a key");
   else if (type === "press") list.push(`One press sends ${shown(b.keys)}`);
   else if (type === "hold") list.push(`A tap sends ${shown(b.keys)}. Keeping it pressed holds those keys down.`);
@@ -680,7 +694,7 @@ function doesBox(b) {
   } else if (b.confirm === "off") list.push(`Turning it off takes two presses, with a white prompt. Turning it on takes one. Sends ${shown(b.keys)}.`);
   else list.push(`Two presses send ${shown(b.keys)}. After the first, it blinks red.`);
   if (b.state) list.push(...info.states[b.state].does);
-  if (!b.on_foot) list.push("Dimmed on foot, but still works");
+  if (!b.on_foot && type !== "stopwatch") list.push("Dimmed on foot, but still works");
   return el("div", { className: "does" },
     el("div", { className: "row" }, el("strong", {}, "What it does"), el("button", {
       type: "button", data: { name: "demo" },
@@ -871,7 +885,7 @@ async function loadPictures(kind, key) {
     const reply = await get(`/api/pictures?kind=${kind}`);
     if (Object.keys(pictures).length > 40) pictures = {};
     pictures[key] = newest[kind] = reply;
-    if (mode === "edit" && tab === "style") draw();
+    if (mode === "edit" && tab === (kind === "widgets" ? "widgets" : "style")) draw();
   } catch (e) {
     report(e);
   } finally {
@@ -1068,6 +1082,296 @@ function colorsPane() {
       el("p", { className: "hint" }, "Check your colors at other settings. These aren't saved: on the MFD, CONT sets the glow and the knob sets the brightness.")),
     slider("glow", "Glow", status.glow ?? info.view.glow, 1.6, (v) => percent(v / 1.6)),
     slider("brightness", "Brightness", status.brightness ?? info.view.brightness, 1, percent)];
+}
+
+// ---- widgets
+let chosenWidget = null;       // [area, index]
+const kindOf = (item) => info.widgets.kinds[item.type];
+const widgetAt = (at) => (at ? panel.widgets[at[0]][at[1]] : undefined);
+const samePlace = (a, b) => Boolean(a && b) && a[0] === b[0] && a[1] === b[1];
+
+/** Move, add or remove a widget. If it's refused, such as when it doesn't fit, everything stays as it was. */
+async function arrange(edit_, merge = null, explain = (text) => toast(text)) {
+  change((p) => edit_(p.widgets), merge);
+  await sending;
+  if (!problem) return true;
+  const { error } = problem;
+  await loadChanges().catch(report);
+  explain(`${error}.`);
+  return false;
+}
+
+/** Move a widget. to is its place once it's out of its old one. */
+async function moveWidget(from, to, merge = null, explain = undefined) {
+  const done = await arrange((w) => {
+    const [item] = w[from[0]].splice(from[1], 1);
+    w[to[0]].splice(to[1], 0, item);
+  }, merge, explain);
+  if (done) chosenWidget = to;
+  draw();
+  return done;
+}
+
+/** One step up or down, into the next area if it's already at the end of this one. null if it can't move. */
+function stepFrom([area, i], step) {
+  const list = panel.widgets[area];
+  if (list[i + step]) return [area, i + step];
+  const areas = Object.keys(info.widgets.areas);
+  for (let a = areas.indexOf(area) + step; areas[a]; a += step) {
+    if (kindOf(list[i]).areas.includes(areas[a])) return [areas[a], step > 0 ? 0 : panel.widgets[areas[a]].length];
+  }
+  return null;
+}
+
+function showBoxes() {
+  const on = mode === "edit" && tab === "widgets";
+  const box = $("boxes");
+  box.hidden = !on;
+  if (on && now.layout) {
+    box.replaceChildren(...now.layout.places.map(({ area, index, box: [x, y, w, h] }) => {
+      const node = el("i", { className: samePlace(chosenWidget, [area, index]) ? "chosen" : "" });
+      node.style.left = `${x * 100}%`;
+      node.style.top = `${y * 100}%`;
+      node.style.width = `${w * 100}%`;
+      node.style.height = `${h * 100}%`;
+      return node;
+    }));
+  }
+  const { joystick } = info.settings;
+  $("shade").hidden = joystick === null || mode !== "edit";
+  if (joystick !== null) $("shade").style.top = `${joystick * 100}%`;
+}
+
+// Dragging on the preview. Each move is sent as you drag, so the preview (and the MFD) shows where everything will go.
+let drag = null;
+let dragCount = 0;
+function startDrag(e) {
+  if (mode !== "edit" || tab !== "widgets" || e.button !== 0 || drag) return;
+  const glass = $("glass").getBoundingClientRect();
+  const at = (event) => [(event.clientX - glass.left) / glass.width, (event.clientY - glass.top) / glass.height];
+  const [px, py] = at(e);
+  const hit = now.layout.places.find(({ box: [x, y, w, h] }) => px >= x && px <= x + w && py >= y && py <= y + h);
+  chosenWidget = hit ? [hit.area, hit.index] : null;
+  draw();
+  if (!hit) return;
+  e.preventDefault();
+  dragCount += 1;
+  drag = { place: chosenWidget, merge: `drag ${dragCount}`, startY: e.clientY, moved: false, busy: false, refused: "", why: "" };
+  const move = (event) => {
+    if (event.pointerId !== e.pointerId) return;
+    if (Math.abs(event.clientY - drag.startY) > 6) {
+      drag.moved = true;
+      document.body.classList.add("dragging");
+    }
+    if (drag.moved) dragTo(at(event)[1]);
+  };
+  const end = (event) => {
+    if (event.pointerId !== undefined && event.pointerId !== e.pointerId) return;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
+    window.removeEventListener("blur", end);
+    document.body.classList.remove("dragging");
+    // only explain it if that's where you dropped it, not for places you passed over
+    if (drag.refused && event.clientY !== undefined && dropPlace(at(event)[1], drag.place).join(" ") === drag.refused) toast(drag.why);
+    drag = null;
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end);
+  window.addEventListener("pointercancel", end);
+  window.addEventListener("blur", end);
+}
+
+/** Where a widget dropped at this height would go. */
+function dropPlace(y, from) {
+  const areas = Object.entries(info.widgets.areas);
+  const far = ([, a]) => Math.max(a.start - y, 0, y - a.end);
+  const [area] = areas.reduce((best, a) => (far(a) < far(best) ? a : best));
+  const others = now.layout.places.filter((w) => w.area === area && !samePlace([w.area, w.index], from));
+  return [area, others.filter(({ box: [, top, , h] }) => y > top + h / 2).length];
+}
+
+async function dragTo(y) {
+  const mine = drag;
+  const to = dropPlace(y, mine.place);
+  const name = to.join(" ");
+  if (mine.busy || samePlace(to, mine.place) || name === mine.refused) return;
+  if (!kindOf(widgetAt(mine.place)).areas.includes(to[0])) {
+    mine.refused = name;
+    mine.why = `${kindOf(widgetAt(mine.place)).title} can only go in the middle.`;
+    return;
+  }
+  mine.busy = true;
+  if (await moveWidget(mine.place, to, mine.merge, (text) => { mine.why = text; })) {
+    mine.place = to;
+    mine.refused = "";
+  } else {
+    mine.refused = name;
+  }
+  mine.busy = false;
+}
+
+/** Change the chosen widget's settings. */
+function editWidget(fn, { merge = null, again = false } = {}) {
+  const at = chosenWidget;
+  change((p) => { if (p.widgets[at[0]][at[1]]) fn(p.widgets[at[0]][at[1]]); }, merge && `widget ${at.join(" ")} ${merge}`);
+  if (again) draw();
+}
+
+function checkbox(name, text, checked, pick) {
+  return el("label", { className: "check" }, el("input", {
+    type: "checkbox", checked, data: { name }, on: { change: (e) => pick(e.target.checked) },
+  }), text);
+}
+
+function widgetSettings(item) {
+  const { widgets } = info;
+  const parts = [];
+  if (item.type === "note") {
+    parts.push(field("Words", el("textarea", {
+      rows: 2, value: item.text, className: "caps", spellcheck: false, data: { name: "note text" },
+      on: {
+        input: (e) => editWidget((w) => { w.text = e.target.value; }, { merge: "text" }),
+        change: (e) => { e.target.value = widgetAt(chosenWidget)?.text ?? ""; },
+      },
+    }), `Up to 2 lines of ${widgets.note_letters}.`),
+    field("Color", select(Object.entries(widgets.note_colors), item.color || "info",
+      (v) => editWidget((w) => { w.color = v; }), "note color")));
+  }
+  const choices = widgets.parts[item.type];
+  if (choices) {
+    const shown = item.show || Object.keys(choices);
+    parts.push(el("fieldset", { className: "field" }, el("legend", {}, "Show"), ...Object.entries(choices).map(([id, text]) => {
+      const box = checkbox(`part ${id}`, text, shown.includes(id), (on) => editWidget((w) => {
+        w.show = Object.keys(choices).filter((k) => (k === id ? on : shown.includes(k)));
+      }, { again: true }));
+      box.firstChild.disabled = shown.length === 1 && shown[0] === id;      // it has to show something
+      return box;
+    })));
+  }
+  if (item.type === "server") {
+    parts.push(field("Show", select(Object.entries(widgets.server), item.show || "both",
+      (v) => editWidget((w) => { w.show = v; }), "server show")));
+  }
+  if (item.type === "hangar") {
+    parts.push(checkbox("hangar lights", "Show its five lights", item.lights !== false,
+      (on) => editWidget((w) => { w.lights = on; }, { again: true })),
+    field("Amber for the last", el("input", {
+      type: "number", min: 0, max: widgets.max_minutes, step: 1, value: item.minutes ?? widgets.usual.minutes,
+      data: { name: "hangar minutes" },
+      on: {
+        input: (e) => {
+          const minutes = Number(e.target.value);
+          if (e.target.value !== "" && Number.isInteger(minutes)) editWidget((w) => { w.minutes = minutes; }, { merge: "minutes" });
+        },
+        change: (e) => { e.target.value = widgetAt(chosenWidget)?.minutes ?? widgets.usual.minutes; },
+      },
+    }), "Minutes before it closes. 0 turns this off."));
+  }
+  if (item.type === "warnings") {
+    const usual = { ...widgets.usual.assists, ...item.assists };
+    parts.push(el("fieldset", { className: "field" }, el("legend", {}, "Usually on"),
+      el("p", { className: "hint" }, "A flight assist only shows as a warning when it's different from this."),
+      ...Object.entries(widgets.assists).map(([id, text]) => checkbox(`assist ${id}`, text, Boolean(usual[id]),
+        (on) => editWidget((w) => { w.assists = { ...usual, [id]: on }; }, { again: true })))));
+  }
+  if (!kindOf(item).fills) {
+    parts.push(field("Size", select([["small", "Small"], ["normal", "Normal"], ["large", "Large"]], item.size || "normal", (v) => {
+      const [area, i] = chosenWidget;
+      arrange((w) => { w[area][i].size = v; }).then(() => draw());
+    }, "widget size")));
+  }
+  return parts;
+}
+
+function widgetRow(area, i) {
+  const item = panel.widgets[area][i];
+  const at = [area, i];
+  const title = item.type === "note" && item.text ? `Note: ${item.text.replace(/\s+/g, " ")}` : kindOf(item).title;
+  const open = samePlace(chosenWidget, at);
+  const pick = button(title, () => { chosenWidget = open ? null : at; draw(); }, "pick");
+  pick.dataset.name = `widget ${area} ${i}`;
+  pick.setAttribute("aria-expanded", String(open));
+  const icon = (text, label, name, click, off) => el("button", {
+    type: "button", className: "icon", ariaLabel: `${label} ${title}`, title: label, disabled: off, data: { name }, on: { click },
+  }, text);
+  const step = (by) => async () => {
+    const to = stepFrom(at, by);
+    // keep the focus on the widget, so you can press the same arrow again
+    if (await moveWidget(at, to)) $("pane").querySelector(`[data-name="${by < 0 ? "up" : "down"} ${to.join(" ")}"]`)?.focus();
+  };
+  return el("li", { className: `widget${open ? " chosen" : ""}` }, el("div", { className: "row" }, pick,
+    icon("\u25B2", "Move up", `up ${area} ${i}`, step(-1), !stepFrom(at, -1)),
+    icon("\u25BC", "Move down", `down ${area} ${i}`, step(1), !stepFrom(at, 1)),
+    icon("\u2715", "Remove", `remove ${area} ${i}`, async () => {
+      if (!await arrange((w) => { w[area].splice(i, 1); })) return;
+      chosenWidget = null;
+      draw();
+      toast(`${kindOf(item).title} was removed.`, ["Undo", () => command("/api/undo")]);
+    })), open && el("div", { className: "settings" }, ...widgetSettings(item)));
+}
+
+function widgetsPane() {
+  const { widgets } = info;
+  if (!widgetAt(chosenWidget)) chosenWidget = null;
+  const key = JSON.stringify(["widgets", panel.colors]);
+  if (!pictures[key]) loadPictures("widgets", key);
+  const parts = [el("div", { className: "head" }, el("h2", {}, "Widgets")), problemLine(),
+    el("p", { className: "hint" }, "Drag widgets on the preview, or use the arrows. They can't overlap, and the space for prompts is always kept free.")];
+  for (const [area, { title }] of Object.entries(widgets.areas)) {
+    const used = now.layout.room[area];
+    const meter = el("meter", { min: 0, max: 1, value: used, ariaLabel: `${title} area: ${Math.round(used * 100)}% used` });
+    parts.push(el("section", { className: "area" },
+      el("div", { className: "area-head" }, el("strong", {}, title), meter, el("span", {}, `${Math.round(used * 100)}% used`)),
+      panel.widgets[area].length
+        ? el("ul", { className: "widget-list" }, ...panel.widgets[area].map((_, i) => widgetRow(area, i)))
+        : el("p", { className: "hint" }, "Empty")));
+  }
+  if (JSON.stringify(panel.widgets) !== JSON.stringify(widgets.default)) {
+    parts.push(el("div", {}, button("Use the usual widgets", async () => {
+      chosenWidget = null;
+      if (await arrange((w) => Object.assign(w, structuredClone(widgets.default)))) {
+        toast("The usual widgets are back.", ["Undo", () => command("/api/undo")]);
+      }
+      draw();
+    })));
+  }
+  parts.push(el("hr"), el("div", { className: "field" }, el("span", { className: "name" }, "Add a widget"),
+    el("div", { className: "gallery" }, ...Object.entries(widgets.kinds).map(([type, kind]) => {
+      const areas = now.layout.fits[type];
+      const count = Object.values(panel.widgets).flat().filter((w) => w.type === type).length;
+      const picture = (pictures[key] || newest.widgets)?.[type];
+      const why = count >= kind.most ? (kind.most === 1 ? "Already on this panel" : `You can have ${kind.most}`)
+        : areas.length ? kind.about : "There's no room for it";
+      return el("button", {
+        type: "button", disabled: !areas.length, data: { name: `add ${type}` },
+        on: {
+          click: async () => {
+            const area = areas[0];
+            if (!await arrange((w) => { w[area].push(structuredClone(widgets.new[type])); })) return;
+            chosenWidget = [area, panel.widgets[area].length - 1];
+            draw();
+            toast(`${kind.title} was added to the ${widgets.areas[area].title.toLowerCase()}.`);
+          },
+        },
+      }, picture ? el("img", { src: `data:image/png;base64,${picture}`, alt: "" }) : el("div", { className: "wait" }),
+      el("strong", {}, kind.title), el("span", {}, why));
+    }))), el("hr"));
+  const { joystick } = info.settings;
+  const saveShade = async (value) => {
+    info.settings.joystick = value;
+    showBoxes();
+    await post("/api/settings", { joystick: value }).catch(report);
+  };
+  parts.push(checkbox("joystick", "Shade the part my joystick hides", joystick !== null,
+    async (on) => { await saveShade(on ? 0.66 : null); draw(); }));
+  if (joystick !== null) {
+    parts.push(field("Hidden below here", el("input", {
+      type: "range", min: 0.3, max: 1, step: 0.01, value: joystick, data: { name: "joystick height" },
+      on: { input: (e) => saveShade(Number(e.target.value)) },
+    }), "This only shows in the editor."));
+  }
+  return parts;
 }
 
 // ---- groups

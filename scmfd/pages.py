@@ -10,7 +10,7 @@ from collections import deque
 
 import pygame
 
-from . import __version__, hangar, keys, styles
+from . import __version__, hangar, keys, layout, styles
 from .config import DEFAULTS, save_config
 from .hw import vidpid
 from .render import BASE, EDGE_LINE_PX, inner_edge_point, osb_edge_point
@@ -477,6 +477,7 @@ class ShipPage(Page):
     FG_CHECK_S = 0.5
     CONFIRM_S = 2.0      # second press of a "confirm" button must come within this
     CONFIRM_MIN_S = 0.2  # ...and not so fast that it could be one press bouncing
+    RESET_AFTER_S = 1.0  # keep a stopwatch button down this long to reset it
     HOLD_AFTER_S = 0.5   # keep a "hold" button down this long and its keys are held down too
     ANNUN_ROWS = (("PWR", "WPN", "THR", "SHLD", "COOL"), ("RADR", "PROX", "HIT", "MISL"))  # QTM is on the HUD
 
@@ -490,11 +491,13 @@ class ShipPage(Page):
         self.hold = None                 # [button, when pressed, keys held yet?] of a "hold" button
         self.choosing = None             # [button, choice (0 = first), seconds left] while its menu is up
         self.switched_on = {}            # button -> when it last switched its system on
+        self.action_down = None          # [stopwatch button, when it was pressed]
         self.load()
 
     def on_leave(self):
         self.armed = (None, -9.0)
         self.choosing = None
+        self.action_down = None
         self._end_hold()
 
     def _is_armed(self, n):
@@ -522,6 +525,7 @@ class ShipPage(Page):
         self.on_foot = set()   # buttons that stay bright on foot and in EVA
         self.choices = {}      # button -> [(parsed keys, combo), ...] picked from a small menu
         self.unset = set()     # buttons that don't have a key yet
+        self.actions = {}      # button -> what it does on the MFD itself, without sending anything ("stopwatch")
         self.normal = {}       # button -> its own color's name, if it has one
         self.symbols = {}      # button -> its own + / - style, if it has one
         colors = self.app.paint.colors
@@ -556,7 +560,10 @@ class ShipPage(Page):
                 colors[f"{name}:dim"] = tuple(round(c * 0.55) for c in b["color"])
             if b.get("symbol") in styles.CHOICES["plus_minus"]:
                 self.symbols[n] = b["symbol"]
-            if b.get("in_game"):
+            if b.get("action") == "stopwatch":
+                self.actions[n] = "stopwatch"
+                parsed = []
+            elif b.get("in_game"):
                 self.in_game.add(n)
                 parsed = []
             elif not all(c.strip() for c in combos):
@@ -578,6 +585,12 @@ class ShipPage(Page):
                 state = d.get("state") if d.get("keys") == combo else None
             self.binds[n] = (label, parsed, str(b.get("name", label.replace("\n", " "))).upper(), combo)
             self.states[n] = state
+        try:
+            chosen = self.app.cfg.get("ship_page", {}).get("widgets")
+            self.widgets = layout.default() if chosen is None else layout.clean(chosen)
+        except layout.LayoutError as e:
+            log.error("SHIP page: the widgets can't be used, so it has the usual ones: %s", e)
+            self.widgets = layout.default()
         self.groups = []       # (first, last) buttons of each bracket on the left or right side
         for pair in self.app.cfg.get("ship_page", {}).get("groups", []):
             ids = [self.button_id(x) for x in pair] if isinstance(pair, list) else []
@@ -593,6 +606,7 @@ class ShipPage(Page):
     def reload(self):
         """Use changed settings straight away, without losing a prompt or menu that still makes sense."""
         self._end_hold()
+        self.action_down = None
         self.load()
         if self.armed[0] not in self.confirm:
             self.armed = (None, -9.0)
@@ -620,7 +634,8 @@ class ShipPage(Page):
         """True for a ship button while the game says you're on foot or in EVA. It's only dimmed:
         its key is still sent."""
         tel = self.app.tel
-        return n not in self.on_foot and tel.live and tel.locomotion in ("ON_FOOT", "EVA")
+        return (n not in self.on_foot and n not in self.actions and tel.live
+                and tel.locomotion in ("ON_FOOT", "EVA"))
 
     def _looks(self):
         """Every button's (label, lit, color)."""
@@ -642,7 +657,7 @@ class ShipPage(Page):
             if tel.live and key and tel.transit_of(key):
                 out[n] = (lab, blink, "warn")      # gear / VTOL moving: blinking amber box
                 continue
-            on = bool(tel.live and key and tel.state_of(key))
+            on = self.app.stopwatch.running if n in self.actions else bool(tel.live and key and tel.state_of(key))
             color = self.normal.get(n, "fg")
             if n in self.unset:
                 color = "dim"
@@ -685,6 +700,10 @@ class ShipPage(Page):
             self.choosing = None        # pressing any other button cancels the menu
         if not armed:
             self.armed = (None, -9.0)   # pressing any other button cancels an armed one
+        self.action_down = None
+        if n in self.actions:
+            self._use_stopwatch(n)
+            return
         if n in self.in_game:
             return  # Star Citizen reads this MFD button directly; the label flash is enough
         if n in self.unset:
@@ -726,6 +745,29 @@ class ShipPage(Page):
         if n in self.holds:
             self.hold = [n, self.app.t, False]
 
+    def _use_stopwatch(self, n):
+        """Press to start or stop it, and keep it down to reset it. Nothing is ever sent, so this also works
+        while the game isn't active."""
+        watch = self.app.stopwatch
+        self.armed, self.choosing = (None, -9.0), None
+        watch.toggle()
+        self._say("STOPWATCH STARTED" if watch.running else
+                  f"STOPWATCH {hangar.format_countdown(watch.seconds)}", "fg")
+        self.action_down = [n, self.app.t]
+
+    def _update_stopwatch(self):
+        n, since = self.action_down
+        if not self._is_down(n):
+            self.action_down = None
+        elif self.app.t - since >= self.RESET_AFTER_S:
+            self.app.stopwatch.reset()
+            self._say("STOPWATCH RESET", "fg")
+            self.action_down = None
+
+    def _is_down(self, n):
+        """Is this button still held down? (a mouse click in the preview window never counts as held)"""
+        return (f"inner{n[1:]}" if isinstance(n, str) else f"osb{n}") in self.app.held
+
     def _send(self, parsed, combo, name):
         self.app.keys.send(parsed)
         log.info("sent %s (%s)", combo, name)
@@ -766,8 +808,7 @@ class ShipPage(Page):
         """A "hold" button taps its keys when pressed. Kept down, it then holds them too, which the
         game treats as a different command (one pip -> max or min)."""
         n, since, holding = self.hold
-        act = f"inner{n[1:]}" if isinstance(n, str) else f"osb{n}"
-        if act not in self.app.held:      # let go (a mouse click in the preview never counts as held)
+        if not self._is_down(n):
             self._end_hold()
         elif not holding and self.app.t - since >= self.HOLD_AFTER_S:
             if not self._game_active():
@@ -795,6 +836,8 @@ class ShipPage(Page):
     def update(self, dt):
         if self.hold is not None:
             self._update_hold()
+        if self.action_down is not None:
+            self._update_stopwatch()
         if self.choosing is not None:
             self.choosing[2] -= min(dt, 0.1)     # a hiccup mustn't cut off a press that's on its way
             if self.choosing[2] <= 0:
@@ -828,27 +871,20 @@ class ShipPage(Page):
         left = round(x) + end - w if side == "L" else round(x) - end
         pygame.draw.rect(s, color, (left, top - 1, w, bottom - top + 2))
 
-    # Layout: everything above BOTTOM_Y is clear of the joystick in front of the MFD;
-    # the strip below it only holds things you lean over to check (hangar, server).
-    BOTTOM_Y = 0.66
+    # The middle of the page is made of widgets (layout.py and widgets.py). A joystick in front of the MFD can
+    # hide the bottom area, so by default it only has things you lean over to check (hangar, server).
     LIT = ("minor", "major", "minor_flash", "major_flash")
 
     def draw(self, s):
-        p, tel = self.p, self.app.tel
-        S = s.get_width()
+        from . import widgets            # (it uses this file)
+
+        p, S = self.p, s.get_width()
         gl = self.app.gamelog.state() if self.app.gamelog is not None else None
         self._draw_groups(s)
-        # the ship comes from telemetry only (Game.log can't tell which one is yours)
-        if tel.live and tel.ship:
-            p.text(s, tel.ship[:24], (S / 2, S * 0.108), size=28, color="info")
-        self._draw_zone(s, gl)
-        p.dotted(s, (S * 0.22, S * 0.26), (S * 0.78, S * 0.26))
-
-        if tel.live and tel.ship:
-            self._draw_warnings(s, tel)
-        elif not tel.live:
-            status = self.app.game_tlm.status if self.app.game_tlm is not None else "OFF"
-            p.text(s, f"NO TELEMETRY\n{status}", (S / 2, S * 0.36), size=24, color="dim")
+        widgets.draw_area(self, s, gl, "top")
+        if self.widgets["top"]:
+            p.dotted(s, (S * 0.22, S * 0.26), (S * 0.78, S * 0.26))
+        widgets.draw_area(self, s, gl, "middle")
 
         if self.target and not self.fg_ok:
             p.text(s, "BUTTONS PAUSED: GAME NOT ACTIVE", (S / 2, S * 0.555), size=22, color="warn", fill=True)
@@ -857,155 +893,15 @@ class ShipPage(Page):
             color = "alert"
         if self.app.t < until and not self.app.popup_showing:
             p.text(s, text, (S / 2, S * 0.61), size=28, color=color, fill=True, box=True)
-        self._draw_bottom(s, gl)
+        if self.widgets["bottom"]:
+            p.dotted(s, (S * 0.22, S * 0.655), (S * 0.78, S * 0.655))
+        widgets.draw_area(self, s, gl, "bottom")
 
-    def _draw_zone(self, s, gl):
-        """Where you are, then what applies there (zones from Game.log, air, temperature and LANDED
-        from telemetry). On the second line everything has a fixed spot. Only what's on gets a tile:
-        dim means "off", and a spot is left empty when the app can't tell."""
-        p, tel = self.p, self.app.tel
-        S = s.get_width()
-        log_ok = gl is not None and self.app.gamelog.path is not None
-        size, pad = 22, p.px(14)       # status tiles: text size, and how much wider than the text
-
-        if not log_ok:
-            place, color = "GAME.LOG NOT FOUND", "dim"
-        elif gl.jurisdiction:
-            lawless = any(word in gl.jurisdiction for word in ("UNGOVERNED", "LAWLESS"))
-            place, color = gl.jurisdiction[:26], "warn" if lawless else "info"
-        else:
-            place, color = "", "info"      # unknown: leave it empty
-        landed = tel.live and tel.landed
-        landed_w = p.measure("LANDED", size)[0] + pad
-        extra = landed_w + (p.px(16) if place else 0) if landed else 0
-        place_size = 26
-        while place_size > 16 and p.measure(place, place_size)[0] + extra > S * 0.74:
-            place_size -= 1            # a very long name gets smaller instead of being cut off
-        place_w = p.measure(place, place_size)[0]
-        x, y = (S - place_w - extra) / 2, S * 0.155
-        if place:
-            caps_text(self, s, place, (x, y), place_size, color, "midleft")
-        if landed:
-            status_tile(self, s, "LANDED", "info", x + place_w + extra - landed_w / 2, y, landed_w, p.px(34), size)
-
-        spots = [None, None, None]     # (text, color, on)
-        if log_ok:
-            spots[:2] = [("ARMISTICE", "info", gl.armistice), ("MONITORED", "info", gl.monitored)]
-        if tel.live and tel.breathable is not None:
-            spots[2] = ("BREATHABLE", "info", True) if tel.breathable else ("NO AIR", "alert", True)
-        gap = p.px(8)
-        w = p.measure("BREATHABLE", size)[0] + pad
-        temp_w = p.measure("-100°C", size)[0] + p.px(4)
-        x, y = (S - 3 * w - temp_w - 3 * gap) / 2, S * 0.2156
-        for spot in spots:
-            if spot is not None:
-                text, color, on = spot
-                if on:
-                    status_tile(self, s, text, color, x + w / 2, y, w, p.px(34), size)
-                else:
-                    caps_text(self, s, text, (x + w / 2, y), size, "dim")
-            x += w + gap
-        # the game can send impossible numbers when it has no reading (it does for altitude): leave those out
-        if tel.live and tel.ext_temp is not None and abs(tel.ext_temp) < 1000:
-            temp = round(tel.ext_temp)
-            caps_text(self, s, f"{temp}°C", (x + temp_w / 2, y), size, temp_color(p, temp))
-
-    def _draw_warnings(self, s, tel):
-        """Only what needs attention, big: lit caution lights and anything powered off."""
-        p = self.p
-        S = s.get_width()
-        lit = [(n, caution_style(tel.annun.get(n), n)) for row in self.ANNUN_ROWS for n in row]
-        lit = [x for x in lit if x[1] in self.LIT]
-        # GRAV is left out: small ships have no gravity generator, so it always reads off
-        off = [k for k, v in tel.power.items() if v is False and k != "GRAV"]
-        if "EMIT" in off:   # shield generator + emitters are one thing to you: show them as SHLD
-            off.remove("EMIT")
-            if "SHLD" not in off:
-                off.append("SHLD")
-        if tel.nav and "SHLD" in off:
-            off.remove("SHLD")           # the game turns the shields off in NAV mode, so nothing's wrong
-        if tel.quantum:
-            # You don't use thrusters in a jump, and the game can report them as faulty until you arrive.
-            # A real problem shows up again then.
-            lit = [x for x in lit if x[0] != "THR"]
-            off = [k for k in off if k != "THR"]
-        cautions = [lit[i:i + 5] for i in range(0, len(lit), 5)]
-        if tel.power.get("PWR") is False:
-            # the whole ship is switched off on purpose: one calm line, not a red list of everything
-            y = self._draw_rows(s, cautions, [], [])
-            p.text(s, "POWERED DOWN", (S / 2, y + p.px(20) if lit else S * 0.37), size=30, color="dim")
-            return
-        assists = self._assist_warnings(tel)
-        # decoupled is a normal way to fly, not a fault: a green status that doesn't
-        # stop the page saying SYSTEMS NORMAL
-        status = [("DECOUPLED", "status")] if tel.power.get("THR") and tel.ifcs.get("CPLD") is False else []
-        if not lit and not off and not assists:
-            p.text(s, "SYSTEMS NORMAL", (S / 2, S * 0.37), size=24, color="dim")
-            if status:
-                word_row(self, s, status, S * 0.445, size=30)
-            return
-        # wrap the powered-off list, 4 per line, so a long one never runs into the side button labels
-        faults = [[(" ".join(off[i:i + 4]) + (" OFF" if i + 4 >= len(off) else ""), "fault")]
-                  for i in range(0, len(off), 4)]
-        self._draw_rows(s, cautions, faults, status + assists)
-
-    # (caution size, size of everything else, gap between rows), from roomiest to tightest
+    # (size of cautions, size of everything else, gap between rows), from roomiest to tightest
     ROW_LAYOUTS = ((32, 30, 10), (30, 28, 6), (28, 26, 4), (24, 22, 3))
     FEW_CAUTIONS = (42, 30, 10)      # used first when there are only one to three cautions
 
-    def _draw_rows(self, s, cautions, faults, others):
-        """Stack the warnings between the divider and the BUTTONS PAUSED line, using the first layout
-        that fits. Returns the y just below them."""
-        p, S = self.p, s.get_width()
-        top, end = S * 0.26 + p.px(12), S * 0.535
-        few = len(cautions) == 1 and len(cautions[0]) <= 3
-        for big, small, gap in ((self.FEW_CAUTIONS,) if few else ()) + self.ROW_LAYOUTS:
-            rows = [(r, big) for r in cautions]
-            rows += [(r, small) for r in faults + fit_rows(self, others, small, S * 0.68)]
-            heights = [row_height(self, r, size) for r, size in rows]
-            if top + sum(heights) + p.px(gap) * (len(rows) - 1) <= end:
-                break
-        y = top
-        for (row, size), h in zip(rows, heights):
-            word_row(self, s, row, y + h / 2, size=size)
-            y += h + p.px(gap)
-        return y
 
-    def _assist_warnings(self, tel):
-        """Flight assists that differ from your defaults (amber). Only once the thrusters are on, and
-        not in quantum travel, when the game changes them itself."""
-        if not tel.power.get("THR") or not tel.ifcs or tel.quantum:
-            return []
-        out = []
-        wanted = self.app.cfg.get("ship_page", {}).get("assist_defaults", {})
-        for name, want in wanted.items():
-            cur = tel.ifcs.get(name)
-            if cur is not None and bool(cur) != bool(want):
-                out.append((f"{name} {'ON' if cur else 'OFF'}", "minor"))
-        return out
-
-    def _draw_bottom(self, s, gl):
-        """Behind the joystick: exec hangar and the server line."""
-        p = self.p
-        S = s.get_width()
-        p.dotted(s, (S * 0.22, S * 0.655), (S * 0.78, S * 0.655))
-        hg = self.app.hangar
-        if hg is not None:
-            st = hg.state()
-            word_row(self, s, [("EXEC HANGAR", "off"),
-                               ("ONLINE", "plain") if st["online"] else ("OFFLINE", "soft_alert"),
-                               (hangar.format_countdown(st["remaining_s"]), "soft_warn" if hangar_closing(self, st) else "off")],
-                     S * 0.70, size=24)
-            draw_hangar_lights(self, s, st["lights"], S * 0.733, S * 0.05, S * 0.02, S * 0.014)
-        if gl is not None and self.app.gamelog.path is not None:
-            live = self.app.gamelog.running and not gl.quit
-            if gl.joined_at and live:
-                server = f"{gl.region} · {hangar.format_countdown(time.time() - gl.joined_at)}"
-            elif gl.joined_at:
-                server = f"{gl.region} · LAST SESSION"
-            else:
-                server = "NOT ON A SERVER" if live else "GAME NOT RUNNING"
-            p.text(s, server, (S / 2, S * 0.795), size=20, color="dim")
 
 def _clock(epoch):
     """Local time for feed lines, 12-hour like the corner clock."""

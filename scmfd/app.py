@@ -91,6 +91,30 @@ def _lit(state):
     return bool(state) and (state.startswith("MINOR") or state.startswith("MAJOR"))
 
 
+class Stopwatch:
+    """The stopwatch widget's time. It only runs on the MFD."""
+
+    def __init__(self, clock=time.monotonic, seconds=0.0):
+        self._clock, self._before, self._since = clock, seconds, None
+
+    @property
+    def running(self):
+        return self._since is not None
+
+    @property
+    def seconds(self):
+        return self._before + (self._clock() - self._since if self.running else 0.0)
+
+    def toggle(self):
+        if self.running:
+            self._before, self._since = self.seconds, None
+        else:
+            self._since = self._clock()
+
+    def reset(self):
+        self._before, self._since = 0.0, None
+
+
 class App:
     def __init__(self, args, cfg=None, keys=None, store=None):
         """cfg = settings to use instead of config.json. keys = what to use instead of the real key sender.
@@ -109,6 +133,7 @@ class App:
         except (TypeError, ValueError):
             self.glow = 0.8
         self.clock = time.monotonic
+        self.stopwatch = Stopwatch(lambda: self.clock())
         # real control of the MFD's screen and lights, and the tray icon: not in previews or snapshots
         self.hardware = not (args.snapshot or args.window)
         self.background = self.hardware and bool(getattr(args, "background", False))

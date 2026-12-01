@@ -18,7 +18,7 @@ os.environ["SDL_VIDEODRIVER"] = "dummy"
 APP = pathlib.Path(__file__).resolve().parent.parent
 MAIN = pathlib.Path(sys.argv[1]).resolve()
 sys.path.insert(0, str(APP))
-from scmfd import config, editor as E, panel as P, styles  # noqa: E402
+from scmfd import config, editor as E, layout, panel as P, styles  # noqa: E402
 
 old = json.loads((MAIN / "my-panel" / "config.json").read_text(encoding="utf-8"))
 with tempfile.TemporaryDirectory(prefix="scmfd check ") as tmp:
@@ -40,6 +40,7 @@ with tempfile.TemporaryDirectory(prefix="scmfd check ") as tmp:
     for key in start["buttons"]:
         change(lambda p: p["buttons"][key].update(label="X", color=[200, 100, 250]))
     change(lambda p: p.update(colors=P.THEMES["Teal"], groups=[]))
+    change(lambda p: p.update(widgets={"top": [{"type": "heading"}], "middle": [{"type": "note", "text": "HI"}], "bottom": []}))
     session.save()
     while session.undo_list:
         session.undo()
@@ -55,8 +56,10 @@ with tempfile.TemporaryDirectory(prefix="scmfd check ") as tmp:
         new = {k: v for k, v in settings["sc_keys"]["buttons"][key].items() if k != "preset"}
         assert new == b, (key, new, b)
     assert settings["sc_keys"]["buttons"].keys() == old["sc_keys"]["buttons"].keys()
+    assert settings["ship_page"].pop("widgets") == layout.default(), "and the usual widgets"
     changed = [k for k in old if k not in ("sc_keys", "ship_page", "colors") and settings[k] != old[k]]
     assert not changed and settings["colors"] == old["colors"] and settings["ship_page"] == old["ship_page"], changed
+    P.apply(panel, settings)
     (tmp / "tests").mkdir()
     shutil.copy(MAIN / "tests" / "reference.py", tmp / "tests")
     shutil.copytree(MAIN / "my-panel", tmp / "my-panel")

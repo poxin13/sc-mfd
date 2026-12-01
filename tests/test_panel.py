@@ -58,7 +58,7 @@ refused(lambda d: d["buttons"].update({"11": None}), "button 11")
 refused(lambda d: d.update(colors={"fg": [0, 0]}), "color fg")
 refused(lambda d: d.update(style={"marks": "stars"}), "style marks")
 refused(lambda d: d.update(style={"marks": ["upright"]}), "style marks")
-for what in ("buttons", "groups", "colors", "style"):
+for what in ("buttons", "groups", "colors", "style", "widgets"):
     refused(lambda d: d.update({what: 5}))
 assert P.clean(dict(BASE, buttons={"11": {"label": " a  b \r\n c ", "keys": " RALT + L "}}))["buttons"]["11"] == {
     "label": "A B\nC", "keys": "ralt+l"}
@@ -72,7 +72,7 @@ assert P.clean(dict(BASE, groups=[["2", "1"], ["i2", "3"], ["12", "i9"]]))["grou
 print("groups: one side only, no overlaps, always top to bottom")
 
 # ---- presets
-assert len({p["id"] for p in P.PRESETS}) == len(P.PRESETS) == 24
+assert len({p["id"] for p in P.PRESETS}) == len(P.PRESETS) == 25
 for preset in P.PRESETS:
     b = preset["button"]
     assert "keys" not in b and not any(b.get("choices", [])), "presets never come with keys"
@@ -85,7 +85,7 @@ assert len(start["buttons"]) == 24 and start["groups"] == P.STARTER_GROUPS
 assert not any(c for b in start["buttons"].values() for c in P.combos(b)), "a new panel has no keys"
 assert all("needs" in n["text"] for n in P.check(start)) and len(P.check(start)) == 23
 assert not config.DEFAULTS["sc_keys"]["buttons"] and not config.DEFAULTS["ship_page"]["groups"], "nobody gets anyone else's keys"
-print("presets: 24, none has keys, EJECT always needs two presses, and new panels have no keys")
+print("presets: 25, none has keys, EJECT always needs two presses, and new panels have no keys")
 
 # ---- the order never changes, whatever order the browser sends
 order = list(P.starter()["buttons"])

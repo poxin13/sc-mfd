@@ -49,7 +49,7 @@ class ShipData:
         self.ifcs = {}                 # label -> bool (active)
         self.on_foot = None
         self.locomotion = None         # ON_FOOT / EVA / SEATED / UNSPECIFIED, None = not sent
-        self.health = None             # 0-1
+        self.health = self.oxygen = None   # 0-1
         self.breathable = None         # outside air is breathable
         self.ext_temp = None           # outside temperature, deg C
         self.wp_name = self.wp_bearing = self.wp_range = None   # simulated only
@@ -217,6 +217,8 @@ class LiveTelemetry(ShipData):
                 fresh.ext_temp = act.environment.external_temperature
             if act.HasField("vitals") and act.vitals.HasField("health") and act.vitals.health.max:
                 fresh.health = act.vitals.health.current / act.vitals.health.max
+            if act.HasField("vitals") and act.vitals.HasField("oxygen") and act.vitals.oxygen.max:
+                fresh.oxygen = act.vitals.oxygen.current / act.vitals.oxygen.max
         # The game doesn't report NAV or SCM mode. But its quantum drive light is NOMINAL in NAV and OFF in
         # SCM, and the shields switch with it (all 5 switches recorded in a Paladin on 2026-11-30). Any other
         # state could be a fault in either mode, so it doesn't count: a real shield problem must still show.

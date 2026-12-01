@@ -19,6 +19,7 @@ It works offline, and closes by itself about 10 minutes after you close the page
 | **Edit buttons** | Click a button, or its words on the screen. Change its words, message, keys, type, status light, color and arrow style. Add a preset to an empty button, or make your own. |
 | **Show it** | Plays what the selected button does. You can keep editing while it plays. |
 | **Try buttons** | Press and hold the buttons. A made-up ship reacts, and you can see what the MFD would send. |
+| **Widgets** | What's in the middle of the screen. [Drag them on the preview](#widgets), or use the arrows. |
 | **Style** | How + and -, button marks and groups look. Each picture is drawn by the app. |
 | **Colors** | Built-in and [your own color sets](#your-own-color-sets), plus preview-only glow and brightness |
 | **Groups** | Which buttons on the left and right sides belong together |
@@ -27,7 +28,45 @@ It works offline, and closes by itself about 10 minutes after you close the page
 
 Every change shows straight away. **Save** keeps it, **Undo** and **Redo** step through changes, and **Discard** goes
 back to the last saved version. Unsaved changes come back next time, even after a crash. "Things to check" points out
-problems such as duplicate keys, labels that overlap, or colors that are hard to read.
+problems such as duplicate keys, labels that overlap, colors that are hard to read, or a panel without warnings.
+
+### Widgets
+
+Everything in the middle of the screen is a widget, in one of three areas: **top**, **middle** and **bottom**. Drag one
+on the preview and the others move as you drag. A whole drag is one Undo, unless you stop partway for more than a
+second and a half. Most widgets can be small, normal or large.
+
+| Widget | What it shows | Settings |
+|---|---|---|
+| **Ship name** | The ship you're flying | |
+| **Warnings** (middle only) | Cautions, systems that are off, and flight assists that aren't how you usually have them. It uses any spare room. | Which assists are usually on |
+| **Caution lights**, **Power**, **Flight modes** | All of them, not just problems | |
+| **Flight data** | Speed, vertical speed and G | Which to show |
+| **Heading** | Your heading on a moving scale | |
+| **Hydrogen**, **Boost** | A bar that turns amber, then red, when low | |
+| **Location** | Who's in charge here, and LANDED | |
+| **Zone and air** | Armistice, monitored space, air and temperature | Which to show |
+| **Health and oxygen** | Works on foot too | Which to show |
+| **Exec hangar** | Whether it's open, and its countdown | Its five lights, and when the countdown turns amber |
+| **Server** | Your server's region, and how long you've been on it | Which to show |
+| **Stopwatch** | Started and stopped by a [stopwatch button](#stopwatch-button) | |
+| **Note** (up to 3) | Your own words, on 1 or 2 lines | Words and color |
+
+- **Widgets can't overlap.** Each one stays in its own space, whatever the game sends: long text shrinks or is cut off,
+  and impossible numbers show as `--` or not at all. Anything that doesn't fit is refused, with the reason.
+- **Prompts, menus and popups keep their own space**, and nothing wide can go where MISL CLR appears.
+- **Warnings are never hidden without saying so.** If they don't all fit, the most important stay, and it says how many
+  more there are, such as `+3 MORE`. HIT and missile borders appear on every panel, with or without this widget.
+- **Ship widgets only show while you're in a ship.** The game doesn't send usable altitude or quantum fuel, so there are
+  no widgets for those.
+- **Shade the part my joystick hides** helps you decide what to put there. It only shows in the editor.
+
+Panels saved before widgets existed get the usual ones, exactly where they were.
+
+### Stopwatch button
+
+Press it to start or stop the stopwatch, and keep it down for a second to reset it. It's lit while it runs. **It never
+sends anything**, so it works on foot and while the game isn't active. Its time is lost if the MFD app closes.
 
 ### Your own color sets
 
@@ -85,6 +124,7 @@ written by one program, so the editor and the MFD app can't overwrite each other
 | `original\ship.json` | The panel you started with, if it came from older settings. It's never changed. | once |
 | `older\` | The last 20 saved versions, and any file that couldn't be read | editor |
 | `draft.json` | Changes you haven't saved yet | editor |
+| `editor-settings.json` | The joystick shade | editor |
 | `config.json` | Everything that isn't part of a panel, such as calibration and power settings | MFD app |
 | `state.json` | Brightness, glow, button lights, and the page for each switch position | MFD app |
 | `scmfd.log`, `editor.log` | What each program did last time it ran. Opening the editor again doesn't erase its log. | each one |
@@ -107,6 +147,8 @@ scmfd/
   editor.py     the editor: web server, drafts, undo, saving and Show on MFD's pictures
   preview.py    the live preview: the app's drawing code with a made-up ship
   mirror.py     the MFD app's side of Show on MFD, and noticing saved panels
+  layout.py     where widgets go: sizes, areas and rules, without any drawing
+  widgets.py    draws the widgets
   panel.py      the panel format: checking, presets, warnings, color sets and files
   presets.json  the presets
   styles.py     the style choices
@@ -116,6 +158,7 @@ scmfd/
 switch.ps1      switches between this version and the original
 tests/          run each with python
   test_panel.py, test_preview.py, test_editor.py    the editor
+  test_widgets.py   widgets never draw outside their own space, and the stopwatch never sends anything
   test_mirror.py    Show on MFD, saved panels, the tray menu, and running one app at a time
   test_start.py     starts the whole app, and uses Show on MFD with the real editor
   test_switch.py    switching, with stand-ins for both apps (takes about 2 minutes)
@@ -132,8 +175,8 @@ packages in `requirements.txt`.
 ## Not here yet
 
 - More than one panel, the 1/2/3 switch, SYM and GAIN
-- Moving or adding widgets in the middle of the screen
 - Styles for location and status, temperature and alert borders
+- Choosing where widgets go from left to right (they're always centered)
 - Finding your keys from Star Citizen's keybinds (it will only ever read them)
 - Setup for the MFD, Game.log, telemetry and starting with Windows
 - Sharing panels

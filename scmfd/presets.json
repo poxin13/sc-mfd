@@ -24,6 +24,8 @@
  {"id": "doors", "group": "Lights and doors", "title": "Doors", "button": {"label": "DOORS", "name": "DOORS"}},
  {"id": "port_lock", "group": "Lights and doors", "title": "Port lock", "button": {"label": "PORT\nLOCK", "name": "PORT LOCK", "state": "doors_locked"}},
  {"id": "accept", "group": "Other", "title": "Accept", "button": {"label": "ACCEPT", "name": "ACCEPT", "on_foot": true}},
+ {"id": "stopwatch", "group": "Other", "title": "Stopwatch", "button": {"label": "TIMER", "name": "STOPWATCH", "action": "stopwatch"},
+  "tip": "Press to start or stop it, and keep it down for a second to reset it. Add the Stopwatch widget to see its time."},
  {"id": "repair", "group": "Other", "title": "Repair all", "button": {"label": "REPAIR", "name": "REPAIR ALL", "in_game": true},
   "tip": "The game can't use a keyboard key for this, so bind the MFD button itself in Star Citizen."}
 ]

@@ -16,8 +16,8 @@ from collections import deque
 os.environ["SDL_VIDEODRIVER"] = "dummy"      # no window: this must come before the app is loaded
 import pygame  # noqa: E402
 
-from . import app as app_mod, config, pages, panel as panels, styles, wizard  # noqa: E402
-from .render import inner_anchor, inner_edge_point, osb_anchor, osb_edge_point  # noqa: E402
+from . import app as app_mod, config, layout, pages, panel as panels, styles, widgets, wizard  # noqa: E402
+from .render import apply_glow, inner_anchor, inner_edge_point, osb_anchor, osb_edge_point  # noqa: E402
 from .telemetry import ShipData  # noqa: E402
 
 log = logging.getLogger("scmfd.preview")
@@ -25,6 +25,7 @@ MOVE_S = 3.0           # how long the made-up ship's gear and VTOL take to move
 MAX_DOWN_S = 10.0      # let go of a button if the browser never says it was released
 SYSTEMS = ("PWR", "THR", "WPN", "SHLD", "COOL", "RADR", "LIFE", "GRAV", "EMIT")
 POWER_OF = {"weapons": ("WPN",), "engines": ("THR",), "shields": ("SHLD", "EMIT")}
+NORMAL_LIGHTS = {name: "NOMINAL" for name in ("PWR", "WPN", "THR", "SHLD", "COOL", "RADR")}
 SWITCHES = ("lights", "light_amp", "doors_locked", "staggered_fire", "landed")
 
 
@@ -78,9 +79,11 @@ class MadeUpShip(ShipData):
         self.landed, self.breathable, self.ext_temp, self.nav, self.quantum = False, False, -52.0, False, False
         self.gear = self.vtol = "RETRACTED"
         self.lights = self.light_amp = self.doors_locked = self.staggered_fire = False
-        self.annun = {}
+        self.annun = dict(NORMAL_LIGHTS)
         self.ifcs = {"CPLD": True, "ESP": True, "GSAFE": False, "LIMIT": False, "PROX": False}
         self.power = {k: True for k in SYSTEMS}
+        self.heading, self.speed, self.vsi, self.g, self.boost = 47.0, 212.0, -4.0, (1.2, 3.0), (False, 0.8)
+        self.h2, self.health, self.oxygen = 0.76, 1.0, 0.92
         self.moving.clear()
 
     def move(self, part, down):
@@ -103,6 +106,8 @@ class MadeUpShip(ShipData):
             setattr(self, state, not getattr(self, state))
 
     def update(self, dt):
+        if self.heading is not None:
+            self.heading = (self.heading + 3.0 * dt) % 360       # turning slowly
         for part in list(self.moving):
             self.moving[part] -= dt
             if self.moving[part] <= 0:
@@ -150,6 +155,7 @@ class Preview:
         self.app.start()
         self.app.show_hidden_area = False
         self.app.tel, self.app.gamelog = MadeUpShip(), Zone()
+        self.app.stopwatch = app_mod.Stopwatch(seconds=83.0)
         self.ship = self.app.tel
         state = state if isinstance(state, dict) else {}
         self.defaults = {"glow": self._number(state.get("glow"), 1.0, 0.0, app_mod.GLOW_MAX),
@@ -355,20 +361,20 @@ class Preview:
 
     def _steps_hit(self):
         def light(on):
-            self.ship.annun = {"HIT": "MAJOR_FLASHING"} if on else {}
+            self.ship.annun = dict(NORMAL_LIGHTS, **({"HIT": "MAJOR_FLASHING"} if on else {}))
         return [(2.5, "HIT light on", lambda: light(True)),
                 (app_mod.HIT_HOLD_S, f"HIT light off: the border stays for {app_mod.HIT_HOLD_S:g} seconds", lambda: light(False)),
                 (1.2, "Over", None)]
 
     def _steps_missile(self):
         def change():
-            self.ship.annun = {"MISL": "MAJOR_FLASHING"}
+            self.ship.annun = dict(NORMAL_LIGHTS, MISL="MAJOR_FLASHING")
         return self._still("Try MISL CLR, the black button between 19 and 20", change)
 
     def _steps_warnings(self):
         def change():
             ship = self.ship
-            ship.annun = {"WPN": "MINOR_ON", "COOL": "MAJOR_FLASHING"}
+            ship.annun = dict(NORMAL_LIGHTS, WPN="MINOR_ON", COOL="MAJOR_FLASHING")
             ship.power.update(SHLD=False, EMIT=False, RADR=False)
             ship.ifcs.update(CPLD=False, LIMIT=True)
         return self._still("", change)
@@ -385,7 +391,7 @@ class Preview:
     def _steps_quantum(self):
         def change():
             ship = self.ship
-            ship.quantum, ship.gear, ship.annun = True, "RETRACTING", {"THR": "MAJOR_ON"}
+            ship.quantum, ship.gear, ship.annun = True, "RETRACTING", dict(NORMAL_LIGHTS, THR="MAJOR_ON")
             ship.ifcs.update(ESP=False, LIMIT=True)
         return self._still("GEAR doesn't blink, and there are no thruster warnings", change)
 
@@ -394,6 +400,8 @@ class Preview:
             ship = self.ship
             ship.ship, ship.locomotion, ship.on_foot, ship.power, ship.ifcs = None, "ON_FOOT", True, {}, {}
             ship.gear = ship.vtol = None
+            ship.heading = ship.speed = ship.vsi = ship.g = ship.boost = ship.h2 = None
+            ship.health, ship.oxygen = 0.64, 0.28
         return self._still("Ship buttons are dimmed", change)
 
     def _steps_hangar(self):
@@ -415,6 +423,16 @@ class Preview:
         """What this button does, based on its type and status light."""
         state, ship = b.get("state"), self.ship
         missing = any(not c for c in panels.combos(b))
+        if b.get("action") == "stopwatch":
+            watch = self.app.stopwatch
+
+            def restart():
+                watch.reset()
+
+            return [(0.6, "Ready", restart), (3.2, "A press starts it", lambda: self.tap(key)),
+                    (2.0, "Another press stops it", lambda: self.tap(key)),
+                    (2.0, "Keep it down for a second to reset it", lambda: self.press(key)),
+                    (1.0, "Reset", lambda: self.press(key, False))]
         if b.get("in_game"):
             return [(1.5, "The game reads this button itself", lambda: self.tap(key)), (1.0, "", None)]
         if missing:
@@ -545,6 +563,42 @@ class Preview:
             if sides[a] in "LR" and max(r.right if sides[a] == "L" else 0, S - r.left if sides[a] == "R" else 0) > S * 0.19:
                 notes.append({"where": f"button {a}", "text": f"{names[a]} may run into the middle. Try shorter words, or two lines."})
         return {k: [r.x / S, r.y / S, r.w / S, r.h / S] for k, r in rects.items()}, notes
+
+    def widget_places(self):
+        """Each widget's box, as fractions of the visible square."""
+        return [{"area": area, "index": i, "type": item["type"],
+                 "box": [0.5 - layout.size_of(item)[1] / 2, top, layout.size_of(item)[1], bottom - top]}
+                for area, i, item, top, bottom in layout.arrange_all(self.panel["widgets"])]
+
+    def widget_pictures(self):
+        """A small picture of every widget, drawn by the app in the panel's own colors: {type: PNG as base64}."""
+        app, p, out = self.app, self.app.paint, {}
+        keep = app.tel, p.scale, list(app.soft_areas), app.stopwatch
+        S = app.viewport()[2]
+        try:
+            app.tel, app.stopwatch = MadeUpShip(), app_mod.Stopwatch(seconds=83.0)
+            app.tel.landed, app.tel.annun = True, {"WPN": "MINOR_ON", "COOL": "MAJOR_ON", "PWR": "NOMINAL", "THR": "NOMINAL"}
+            app.tel.power["RADR"] = False
+            for name, kind in layout.KINDS.items():
+                item = layout.new(name)
+                height, width = layout.size_of(item)
+                image = pygame.Surface((S, S), 0, 32)
+                p.scale = S / 768
+                app.soft_areas.clear()
+                widgets.DRAW[name](widgets.Spot(self.page, image, app.gamelog.now, item, "top", 0.4, 0.4 + height))
+                apply_glow(image, self.defaults["glow"])
+                for rect, level in app.soft_areas:
+                    m = round(255 * level)
+                    image.fill((m, m, m), rect, special_flags=pygame.BLEND_MULT)
+                wide = max(width, 0.30)
+                area = pygame.Rect(round(S * (0.5 - wide / 2)), round(S * 0.394), round(S * wide), round(S * (height + 0.012)))
+                picture = io.BytesIO()
+                pygame.image.save(image.subsurface(area), picture, "x.png")
+                out[name] = base64.b64encode(picture.getvalue()).decode("ascii")
+        finally:
+            app.tel, p.scale, soft, app.stopwatch = keep
+            app.soft_areas[:] = soft
+        return out
 
     # ---- pictures of each style --------------------------------------------------------------
     SAMPLE = {"1": ("+", None), "i1": ("WPN", "weapons"), "2": ("-", None), "i2": ("GEAR", "gear"), "3": ("VTOL", "vtol")}

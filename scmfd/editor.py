@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, keys, panel as panels, styles
+from . import config, keys, layout, panel as panels, styles
 from .panel import PanelError
 from .preview import SITUATIONS, Preview
 
@@ -86,6 +86,14 @@ class Session:
         except (OSError, ValueError) as e:
             log.warning("couldn't read the unsaved changes: %s", e)
         self.undo_list, self.redo_list, self.merge = [], [], None
+        self.settings_path = store.folder / "editor-settings.json"
+        self.settings = {"joystick": None}       # below this height (0-1), your joystick hides the screen
+        try:
+            self._use_settings(json.loads(self.settings_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, AttributeError):
+            pass
+        self.usual = {"minutes": cfg["hangar"].get("closing_soon_min", 30),
+                      "assists": dict(cfg.get("ship_page", {}).get("assist_defaults", {}))}
         self.rev = 1
         self.mode = "edit"             # or "try": what the MFD's buttons do while the preview is on the MFD
         self.picked = [0, ""]          # how many buttons have been chosen on the MFD, and the last one
@@ -195,6 +203,18 @@ class Session:
         name = name.casefold() if isinstance(name, str) else None
         return next((i for i, s in enumerate(self.sets) if s["name"].casefold() == name), None)
 
+    # ---- the editor's own settings --------------------------------------------
+    def _use_settings(self, data):
+        value = data.get("joystick")
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.3 <= value <= 1):
+            return
+        self.settings["joystick"] = value
+
+    def save_settings(self, data):
+        self._use_settings(data)
+        panels._write(self.settings_path, self.settings)
+        return {"settings": self.settings}
+
     # ---- what the page needs ---------------------------------------------------
     def changes(self, data=None):
         """Everything that can change."""
@@ -204,6 +224,8 @@ class Session:
                 "is_original": self.draft == self.store.original(), "labels": labels, "sets": self.sets,
                 "notes": panels.check(self.draft) + notes,
                 "can_show": [name for name in SITUATIONS if self.preview.can_show(name)],
+                "layout": {"places": self.preview.widget_places(), "room": layout.room(self.draft["widgets"]),
+                           "fits": layout.where_fits(self.draft["widgets"])},
                 "pretty": {c: panels.pretty(c) for b in self.draft["buttons"].values() for c in panels.combos(b) if c}}
 
     def everything(self, data=None):
@@ -212,7 +234,13 @@ class Session:
                     presets=panels.PRESETS, styles=styles.CHOICES, themes=panels.THEMES,
                     states={k: {"title": t, "does": d} for k, (t, d) in panels.STATES.items()},
                     colors={k: {"title": t, "use": u} for k, (t, u) in panels.COLORS.items()},
-                    original_colors=self.store.original()["colors"],
+                    original_colors=self.store.original()["colors"], settings=self.settings,
+                    widgets={"kinds": {k: v._asdict() for k, v in layout.KINDS.items()},
+                             "areas": {k: v._asdict() for k, v in layout.AREAS.items()},
+                             "new": {k: layout.new(k) for k in layout.KINDS}, "parts": layout.PARTS,
+                             "server": layout.SERVER_SHOWS, "note_colors": layout.NOTE_COLORS,
+                             "assists": layout.ASSISTS, "usual": self.usual, "default": layout.default(),
+                             "max_minutes": layout.MAX_MINUTES, "note_letters": layout.NOTE_LETTERS},
                     situations={k: t for k, (t, _) in SITUATIONS.items()}, view=self.preview.defaults,
                     limits={"lines": panels.MAX_LINES, "line": panels.MAX_LINE, "name": panels.MAX_NAME,
                             "choices": panels.MAX_CHOICES, "set_name": panels.MAX_SET_NAME},
@@ -262,6 +290,8 @@ class Session:
         return {"keys": combo, "pretty": panels.pretty(combo)}
 
     def pictures(self, kind):
+        if kind == "widgets":
+            return self.preview.widget_pictures()
         return self.preview.pictures(kind) if kind in styles.CHOICES else {}
 
 
@@ -271,7 +301,7 @@ class Editor:
     POST = {"/api/panel": "change", "/api/undo": "undo", "/api/redo": "redo", "/api/save": "save",
             "/api/discard": "discard", "/api/original": "original", "/api/show": "show", "/api/press": "press",
             "/api/let-go": "let_go", "/api/view": "view", "/api/pretty": "pretty", "/api/mode": "set_mode",
-            "/api/sets/save": "save_set", "/api/sets/rename": "rename_set", "/api/sets/delete": "delete_set"}
+            "/api/settings": "save_settings", "/api/sets/save": "save_set", "/api/sets/rename": "rename_set", "/api/sets/delete": "delete_set"}
 
     def __init__(self, session, port=0):
         self.session = session

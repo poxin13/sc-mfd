@@ -200,6 +200,37 @@ def checks(editor, folder):
     assert status == 500 and "Permission denied" in reply["error"] and get("/api/state")[1]["unsaved"], "a failed save says so"
     print("saving: unsaved changes are kept, older versions too, and Discard can be undone")
 
+    # ---- widgets
+    state = get("/api/state")[1]
+    info = state["widgets"]
+    assert set(info["kinds"]) == set(E.layout.KINDS) == set(info["new"]) and info["default"] == state["panel"]["widgets"]
+    assert [w["type"] for w in state["layout"]["places"]] == ["ship", "place", "status", "warnings", "hangar", "server"]
+    assert set(state["layout"]["room"]) == {"top", "middle", "bottom"} and state["layout"]["fits"]["ship"] == []
+    assert info["usual"] == {"minutes": 30, "assists": {"ESP": True, "GSAFE": False, "LIMIT": False}}
+    assert len(get("/api/pictures?kind=widgets")[1]) == len(E.layout.KINDS)
+    moved = copy.deepcopy(state["panel"])
+    moved["widgets"]["middle"].append(moved["widgets"]["bottom"].pop())
+    revs = state["rev"]
+    for step in ("one", "two"):            # a drag that moves it twice
+        status, state = post("/api/panel", {"rev": state["rev"], "panel": moved, "merge": "drag 1"})
+        assert status == 200
+        moved = copy.deepcopy(state["panel"])
+        moved["widgets"]["middle"].reverse()
+    assert state["rev"] == revs + 2 and [w["type"] for w in state["panel"]["widgets"]["middle"]] == ["server", "warnings"]
+    assert [(w["area"], w["index"]) for w in state["layout"]["places"] if w["type"] == "server"] == [("middle", 0)]
+    crowded = copy.deepcopy(state["panel"])
+    crowded["widgets"]["top"] += [{"type": "cautions"}, {"type": "power"}]
+    status, reply = post("/api/panel", {"rev": state["rev"], "panel": crowded})
+    assert status == 422 and reply["where"] == "widgets" and "enough room" in reply["error"]
+    assert get("/api/state")[1]["panel"] == state["panel"], "refused, so nothing changed"
+    state = post("/api/undo")[1]
+    assert state["panel"]["widgets"] == E.layout.default(), "a whole drag is one undo"
+    for value, kept in ((0.7, 0.7), (None, None), (1, 1), (0.1, 1), ("x", 1), (True, 1), ([], 1), (1e999, 1)):
+        assert post("/api/settings", {"joystick": value})[1]["settings"] == {"joystick": kept}, value
+        assert json.loads((folder / "editor-settings.json").read_text()) == {"joystick": kept}
+    assert get("/api/state")[1]["settings"] == {"joystick": 1}
+    print("widgets: what doesn't fit is refused, a whole drag is one undo, and the joystick shade is kept")
+
     # ---- your own color sets
     blue = {k: [10 + n, 100, 250] for n, k in enumerate(P.COLORS)}
     rev, draft = state["rev"], state["panel"]
@@ -356,6 +387,11 @@ with tempfile.TemporaryDirectory() as tmp:
         pass
 
     # closing keeps unsaved changes, and opening it again brings them back
+    session = E.Session(P.Store(folder), *E.read_settings(folder))
+    assert session.settings == {"joystick": 1}
+    for junk in ("{", "[]", '{"joystick": "x"}', '{"joystick": 99}'):
+        (folder / "editor-settings.json").write_text(junk)
+        assert E.Session(P.Store(folder), *E.read_settings(folder)).settings == {"joystick": None}, junk
     session = E.Session(P.Store(folder), *E.read_settings(folder))
     assert session.draft == results["last"] and session.draft != session.saved
     state = session.everything()

@@ -1,4 +1,4 @@
-"""Panels: their buttons, groups, colors and style, as plain data that can be saved in a file.
+"""Panels: their buttons, widgets, groups, colors and style, as plain data that can be saved in a file.
 
 A panel never contains code, and only known settings are kept. What a button *does* (GEAR blinking while it moves,
 EJECT needing two presses) is part of the app, so editing a panel can't remove it."""
@@ -8,7 +8,7 @@ import logging
 import time
 from pathlib import Path
 
-from . import keys, styles
+from . import keys, layout, styles
 from .config import DATA, DEFAULTS, load_config, save_config
 from .pages import ShipPage
 
@@ -115,20 +115,25 @@ def clean_button(b, where):
     out = {"label": _text(b.get("label", ""), "The words", where, MAX_LINE, MAX_LINES)}
     name = _text(b.get("name", ""), "The message", where, MAX_NAME)
     in_game, confirm, choices = b.get("in_game", False), b.get("confirm", False), b.get("choices")
+    action = b.get("action")       # something the MFD does itself, without sending anything
+    if action is not None and action != "stopwatch":
+        raise PanelError("That isn't something the MFD can do", where)
     for what, value in (("in_game", in_game), ("on_foot", b.get("on_foot", False))):
         if not isinstance(value, bool):
             raise PanelError(f"{what} must be on or off", where)
     if not (isinstance(confirm, bool) or confirm == "off"):
         raise PanelError("A second press is needed always, only to turn off, or never", where)
     hold = _text(b.get("hold", ""), "The message for holding", where, MAX_NAME)
-    if sum(map(bool, (in_game, confirm, hold, choices))) > 1:
+    if sum(map(bool, (in_game, confirm, hold, choices, action))) > 1:
         raise PanelError("A button can only be one type", where)
     if choices is not None:
         if not isinstance(choices, list) or not 2 <= len(choices) <= MAX_CHOICES:
             raise PanelError(f"A menu needs 2 to {MAX_CHOICES} choices", where)
         out["choices"] = [_combo(c, where) for c in choices]
     else:
-        out["keys"] = "" if in_game else _combo(b.get("keys", ""), where)
+        out["keys"] = "" if in_game or action else _combo(b.get("keys", ""), where)
+    if action:
+        out["action"] = action
     if name:
         out["name"] = name
     if confirm:
@@ -219,6 +224,10 @@ def clean(data):
         if k in styles.CHOICES and (not isinstance(v, str) or v not in styles.CHOICES[k]):
             raise PanelError("That isn't one of the styles", f"style {k}")
     out["style"] = styles.clean(style)
+    try:
+        out["widgets"] = layout.default() if data.get("widgets") is None else layout.clean(data["widgets"])
+    except layout.LayoutError as e:
+        raise PanelError(str(e), "widgets") from None
     return out
 
 
@@ -262,7 +271,7 @@ def starter():
 def which_preset(b):
     """The preset a button from older settings matches, or None. Both its message and its behavior must match."""
     for p in PRESETS:
-        if all(p["button"].get(k) == b.get(k) for k in ("name", "state", "confirm", "hold", "in_game")) and (
+        if all(p["button"].get(k) == b.get(k) for k in ("name", "state", "confirm", "hold", "in_game", "action")) and (
                 ("choices" in p["button"]) == ("choices" in b)):
             return p["id"]
     return None
@@ -279,8 +288,9 @@ def from_settings(cfg):
              if k not in ("preset", "color", "symbol") and not (k in ("confirm", "in_game", "on_foot") and not v)}
         preset = which_preset(b)
         buttons[button_key(bid)] = dict(b, preset=preset) if preset else b
+    page = cfg.get("ship_page", {})
     return clean({"format": FORMAT, "name": "SHIP", "buttons": buttons,
-                  "groups": copy.deepcopy(cfg.get("ship_page", {}).get("groups", [])),
+                  "groups": copy.deepcopy(page.get("groups", [])), "widgets": copy.deepcopy(page.get("widgets")),
                   "colors": {k: v for k, v in cfg["colors"].items() if k in COLORS}, "style": cfg.get("style", {})})
 
 
@@ -288,6 +298,7 @@ def apply(panel, cfg):
     """Put a panel into the app's settings."""
     cfg["sc_keys"]["buttons"] = copy.deepcopy(panel["buttons"])
     cfg.setdefault("ship_page", {})["groups"] = copy.deepcopy(panel["groups"])
+    cfg["ship_page"]["widgets"] = copy.deepcopy(panel["widgets"])
     cfg["colors"].update(copy.deepcopy(panel["colors"]))
     cfg["style"] = copy.deepcopy(panel["style"])
 
@@ -318,7 +329,7 @@ RISKY = [({"lalt", "f4"}, "closes the game"), ({"ralt", "f4"}, "closes the game"
 
 
 def combos(b):
-    return [] if b.get("in_game") else b["choices"] if "choices" in b else [b["keys"]]
+    return [] if b.get("in_game") or b.get("action") else b["choices"] if "choices" in b else [b["keys"]]
 
 
 def place(key):
@@ -381,6 +392,14 @@ def check(panel):
             if "color" in b and difference(b["color"], panel["colors"][name]) < 25:
                 notes.append({"where": where, "text": f"{title(key, b)}'s color looks like {COLORS[name][0]}, which has its own meaning."})
                 break
+    shown = [item["type"] for items in panel["widgets"].values() for item in items]
+    has_button = any(b.get("action") == "stopwatch" for b in panel["buttons"].values())
+    if "warnings" not in shown:
+        notes.append({"where": "widgets", "text": "This panel doesn't show warnings. HIT and missile borders still appear."})
+    if "stopwatch" in shown and not has_button:
+        notes.append({"where": "widgets", "text": "The stopwatch needs a button to start it. Add the Stopwatch preset to one."})
+    if any(item["type"] == "note" and not item["text"] for items in panel["widgets"].values() for item in items):
+        notes.append({"where": "widgets", "text": "A note is empty, so nothing shows there."})
     c = panel["colors"]
     for name, darkest in (("fg", 0.2), ("info", 0.15), ("dim", 0.04), ("warn", 0.15), ("missile", 0.12), ("alert", 0.1), ("prompt", 0.5)):
         if _light(c[name]) < darkest:
