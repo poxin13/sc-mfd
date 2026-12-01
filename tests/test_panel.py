@@ -186,5 +186,27 @@ with tempfile.TemporaryDirectory() as tmp:
         assert panel == first and "couldn't be read" in message, junk
         assert any(f.read_bytes() == junk for f in store.older.glob("unreadable*.json")), "the unreadable file is kept"
     assert store.original_path.read_bytes() == original
+    # your own color sets
+    good = {"name": " Night   red ", "colors": P.THEMES["Teal"]}
+    assert store.load_sets() == ([], "")
+    sets = store.save_sets([good, {"name": "Ice", "colors": dict(P.THEMES["Teal"], extra=5)}])
+    assert [s["name"] for s in sets] == ["Night red", "Ice"] and all(set(s["colors"]) == set(P.COLORS) for s in sets)
+    assert store.load_sets() == (sets, "")
+    for bad in (None, {}, [5], [{}], [dict(good, name="")], [dict(good, name="  ")], [dict(good, name=5)],
+                [dict(good, name="N" * 25)], [dict(good, name="A\x07")], [good, dict(good, name="NIGHT RED")],
+                [dict(good, name="hornet GREEN")], [dict(good, colors=None)], [dict(good, colors={"fg": [1, 2, 3]})],
+                [dict(good, colors=dict(good["colors"], fg=[1, 2, 999]))], [dict(good, name=f"S{n}") for n in range(41)]):
+        try:
+            store.save_sets(bad)
+            raise AssertionError(bad)
+        except P.PanelError:
+            pass
+    assert store.load_sets() == (sets, ""), "a bad one is never saved"
+    for junk in (b"{", b"{}", b"\xff"):
+        store.sets_path.write_bytes(junk)
+        loaded, message = store.load_sets()
+        assert loaded == [] and "couldn't be read" in message
+        assert any(f.read_bytes() == junk for f in store.older.glob("unreadable colors*.json"))
+print("color sets: checked, saved, and an unreadable file is kept")
 print("files: saved safely, with 20 older versions, and an unreadable file never stops you")
 print("ALL OK")

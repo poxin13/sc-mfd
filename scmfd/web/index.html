@@ -33,6 +33,7 @@
           <button type="button" id="mode-try" aria-pressed="false">Try buttons</button>
         </div>
         <p class="playing" id="playing" aria-live="polite"></p>
+        <button type="button" class="on-mfd" id="on-mfd" aria-pressed="false" aria-describedby="safe" disabled>Show on MFD</button>
       </div>
 
       <div class="mfd-space">
@@ -45,7 +46,7 @@
       </div>
 
       <div class="situations" id="situations" role="group" aria-label="Show the MFD in different situations"></div>
-      <p class="safe">This is a preview. It never sends keys to the game or changes your MFD.</p>
+      <p class="safe" id="safe" role="status">This is a preview. It never sends keys to the game.</p>
     </section>
 
     <aside class="side" aria-label="Settings">

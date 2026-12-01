@@ -13,13 +13,13 @@ import logging
 import mmap
 import os
 
-from .config import ROOT
+from .config import DATA
 
 log = logging.getLogger("scmfd.scschema")
 
 PACKAGE = "sc.game.telemetry.v1"
 FILES = ("sc/game/telemetry/v1/types.proto", "sc/game/telemetry/v1/api.proto")  # dependency order
-CACHE_PATH = ROOT / "telemetry_schema.json"
+CACHE_PATH = DATA / "telemetry_schema.json"
 
 # FileDescriptorProto field number -> wire type (10/11 may also be packed, wire type 2)
 _FIELDS = {1: 2, 2: 2, 3: 2, 4: 2, 5: 2, 6: 2, 7: 2, 8: 2, 9: 2, 10: (0, 2), 11: (0, 2), 12: 2}

@@ -340,6 +340,7 @@ function setMode(next) {
   stopRecording?.();
   for (const id of [...holding.keys()]) letGo(id);
   mode = next;
+  post("/api/mode", { mode }).catch(report);
   if (mode === "try" && status.playing) post("/api/show", { situation: "flying" }).catch(report);
   draw();
 }
@@ -381,6 +382,35 @@ function buildSituations() {
   }
 }
 
+// what the MFD app says about showing the preview
+const ON_MFD = {
+  closed: "This is a preview. To use Show on MFD, run try-on-mfd.bat first.",
+  starting: "This is a preview. The MFD app is starting.",
+  ready: "This is a preview. Show on MFD puts it on your MFD too, and nothing is sent to the game.",
+  game: "This is a preview. Show on MFD is off while Star Citizen is running.",
+  screen: "This is a preview. The MFD's screen isn't connected.",
+  setup: "This is a preview. Show on MFD is off while you're mapping or calibrating the MFD.",
+};
+let lastPicked = null;
+
+function showOnMfd() {
+  const state = status.mfd || "closed";
+  const on = state === "showing";
+  const node = $("on-mfd");
+  node.disabled = !on && state !== "ready";
+  node.setAttribute("aria-pressed", String(on));
+  const does = mode === "try" ? "Press its buttons to try them" : "Press its buttons to choose them here";
+  const text = on ? `This is on your MFD too. ${does}. Nothing is sent to the game.` : ON_MFD[state] || ON_MFD.setup;
+  if ($("safe").textContent !== text) $("safe").textContent = text;
+  const [count, key] = status.picked || [0, ""];
+  if (lastPicked !== null && count !== lastPicked && mode === "edit" && key) choose(key);
+  lastPicked = count;
+  for (const name of ["glow", "brightness"]) {      // the MFD's knob and CONT can change these
+    const slider = $("pane").querySelector(`input[data-name="${name}"]`);
+    if (slider && document.activeElement !== slider) slider.refresh(status[name]);
+  }
+}
+
 let shownText = null;
 let shownSent = -1;
 function showStatus() {
@@ -396,6 +426,7 @@ function showStatus() {
   const demo = $("pane").querySelector('[data-name="demo"]');
   if (demo) demo.textContent = status.demo === selected ? "Stop" : "Show it";
   if (mode === "try" && status.sent_count !== shownSent) showSent();
+  showOnMfd();
   showKeys();
 }
 
@@ -859,10 +890,135 @@ function stylePane() {
 }
 
 // ---- colors
+let usedSet = null;        // the set these colors came from, even if you've changed them since
+let setForm = null;        // "new" or "rename" while you're typing a name
+const sameColors = (a, b) => Object.keys(info.colors).every((k) => String(a[k]) === String(b[k]));
+
+/** Every set you can choose: {name, colors, own}. Your starting colors are listed only if no other set matches them. */
+function allSets() {
+  const sets = [...Object.entries(info.themes).map(([name, colors]) => ({ name, colors, own: false })),
+    ...now.sets.map((s) => ({ ...s, own: true }))];
+  if (!sets.some((s) => sameColors(s.colors, info.original_colors))) sets.push({ name: "My first colors", colors: info.original_colors, own: false });
+  return sets;
+}
+
+/** The set that's in use, and whether its colors have been changed since. */
+function currentSet() {
+  const sets = allSets();
+  const used = sets.find((s) => s.name === usedSet);
+  if (used && sameColors(used.colors, panel.colors)) return [used, false];
+  const exact = sets.find((s) => sameColors(s.colors, panel.colors));
+  if (exact) {
+    usedSet = exact.name;
+    return [exact, false];
+  }
+  return [used || null, true];
+}
+
+/** Save, rename or delete a set. These happen straight away, and Undo doesn't affect them. */
+async function changeSets(path, data) {
+  try {
+    const reply = await post(path, data);
+    now.sets = reply.sets;
+    return true;
+  } catch (e) {
+    report(e);
+    return false;
+  }
+}
+
+async function nameSet(text) {
+  const name = text.trim().replace(/\s+/g, " ");
+  const [current] = currentSet();
+  const done = setForm === "rename"
+    ? await changeSets("/api/sets/rename", { name: current.name, to: name })
+    : await changeSets("/api/sets/save", { name, colors: panel.colors });
+  if (!done) return;                  // leave the name there so you can fix it
+  toast(setForm === "rename" ? `Renamed to ${name}.` : `${name} was saved. You can use it on any panel.`);
+  usedSet = name;
+  setForm = null;
+  draw();
+}
+
+function colorSets() {
+  const [current, changed] = currentSet();
+  const grid = el("div", { className: "sets", role: "group", ariaLabel: "Color sets" });
+  for (const set of allSets()) {
+    const swatch = el("span", { className: "swatch" });
+    for (const id of ["fg", "info", "dim", "warn", "missile", "alert", "prompt"]) {
+      const dot = el("i");
+      dot.style.background = hex(set.colors[id]);
+      swatch.append(dot);
+    }
+    const node = el("button", {
+      type: "button", data: { name: `set ${set.name}` },
+      on: {
+        click: () => {
+          usedSet = set.name;
+          setForm = null;
+          change((p) => { p.colors = structuredClone(set.colors); });
+          draw();
+        },
+      },
+    }, swatch, el("span", { className: "set-name" }, set.name));
+    node.setAttribute("aria-pressed", String(!changed && current?.name === set.name));
+    grid.append(node);
+  }
+  const parts = [grid];
+  if (setForm) {
+    const input = el("input", {
+      type: "text", value: setForm === "rename" ? current.name : "", maxLength: info.limits.set_name, spellcheck: false,
+      placeholder: "Night red", data: { name: "set name" },
+      on: {
+        keydown: (e) => {
+          if (e.key === "Enter") nameSet(input.value);
+          if (e.key === "Escape") { setForm = null; draw(); }
+        },
+      },
+    });
+    parts.push(field(setForm === "rename" ? `New name for ${current.name}` : "Name for these colors", input),
+      el("div", { className: "row" }, button("Save set", () => nameSet(input.value), "main"),
+        button("Cancel", () => { setForm = null; draw(); })));
+    return el("section", { className: "field" }, ...parts);
+  }
+  const openForm = (kind) => () => {
+    setForm = kind;
+    draw();
+    $("pane").querySelector('[data-name="set name"]')?.select();
+  };
+  if (changed) {
+    parts.push(el("p", { className: "hint" }, current ? `Changed from ${current.name}.` : "These colors aren't in a set yet."));
+  }
+  parts.push(el("div", { className: "row wrap" },
+    button("Save as a new set", openForm("new"), changed && !current?.own ? "main" : ""),
+    changed && current?.own && button(`Update ${current.name}`, async () => {
+      const old = structuredClone(current.colors);
+      const { name } = current;
+      if (!await changeSets("/api/sets/save", { name, colors: panel.colors, replace: true })) return;
+      draw();
+      toast(`${name} was updated.`, ["Undo", async () => {
+        await changeSets("/api/sets/save", { name, colors: old, replace: true });
+        draw();
+      }]);
+    }, "main"),
+    current?.own && button("Rename", openForm("rename")),
+    current?.own && button("Delete", async () => {
+      const { name, colors } = current;
+      if (!await changeSets("/api/sets/delete", { name })) return;
+      usedSet = null;
+      draw();
+      toast(`${name} was deleted. Panels that use its colors keep them.`, ["Undo", async () => {
+        if (await changeSets("/api/sets/save", { name, colors })) usedSet = name;
+        draw();
+      }]);
+    }, "plain remove")));
+  return el("section", { className: "field" }, ...parts);
+}
+
+/** Softer and Dim as darker versions of a main color, about as much darker as in the built-in sets. */
+const shades = (main) => ({ info: main.map((v) => Math.round(v * 0.86)), dim: main.map((v) => Math.round(v * 0.57)) });
+
 function colorsPane() {
-  const same = (theme) => Object.keys(info.colors).every((k) => String(theme[k]) === String(panel.colors[k]));
-  const setAll = (colors) => { change((p) => { p.colors = structuredClone(colors); }); draw(); };
-  const themes = Object.entries(info.themes);
   const slider = (name, title, value, max, shown) => {
     const out = el("span", { className: "hint" }, shown(value));
     const input = el("input", {
@@ -874,18 +1030,18 @@ function colorsPane() {
         },
       },
     });
+    input.refresh = (v) => {
+      if (v === undefined || Number(input.value) === Math.round(v * 20) / 20) return;
+      input.value = v;
+      out.textContent = shown(v);
+    };
     const box = field(title, input);
     box.querySelector("label").append(" ", out);
     return box;
   };
   const percent = (v) => `${Math.round(v * 100)}%`;
   return [el("div", { className: "head" }, el("h2", {}, "Colors"), el("span", {}, "For the whole panel")), problemLine(),
-    el("div", { className: "row wrap" }, ...themes.map(([name, colors]) => {
-      const node = button(name, () => setAll(colors));
-      node.setAttribute("aria-pressed", String(same(colors)));
-      return node;
-    }), !themes.some(([, t]) => String(Object.values(t)) === String(Object.values(info.original_colors)))
-      && button("My colors", () => setAll(info.original_colors))),
+    colorSets(), el("hr"),
     ...Object.entries(info.colors).map(([id, { title, use: where }]) => {
       const reset = el("button", {
         type: "button", className: "plain", ariaLabel: `Reset ${title}`,
@@ -899,9 +1055,14 @@ function colorsPane() {
             change((p) => { p.colors[id] = rgb(e.target.value); }, `color ${id}`);
             reset.hidden = false;
           },
+          change: () => draw(),            // once you've finished choosing, update the sets above
         },
       }), el("div", {}, el("strong", {}, title), el("span", {}, where)), reset);
     }),
+    el("div", {}, el("button", {
+      type: "button", data: { name: "shades" }, title: "Makes Softer and Dim darker versions of Main",
+      on: { click: () => { change((p) => { Object.assign(p.colors, shades(p.colors.fg)); }); draw(); } },
+    }, "Match Softer and Dim to Main")),
     el("hr"),
     el("div", { className: "field" }, el("span", { className: "name" }, "Preview only"),
       el("p", { className: "hint" }, "Check your colors at other settings. These aren't saved: on the MFD, CONT sets the glow and the knob sets the brightness.")),
@@ -978,6 +1139,15 @@ function buildTop() {
     if (await command("/api/discard")) toast("Your changes were discarded.", ["Undo", () => command("/api/undo")]);
   });
   $("save").addEventListener("click", async () => { if (await command("/api/save")) toast("Saved."); });
+  $("on-mfd").addEventListener("click", () => post("/api/mfd/show", { on: status.mfd !== "showing" }).catch(report));
+  // closing the page puts the MFD back to normal straight away (the editor notices by itself if this doesn't arrive)
+  window.addEventListener("pagehide", () => {
+    if (status.mfd !== "showing") return;
+    fetch("/api/mfd/show", {
+      method: "POST", keepalive: true, body: JSON.stringify({ on: false }),
+      headers: { "X-Editor-Key": KEY, "Content-Type": "application/json" },
+    }).catch(() => {});
+  });
   $("mode-edit").addEventListener("click", () => setMode("edit"));
   $("mode-try").addEventListener("click", () => setMode("try"));
   for (const node of $("tabs").children) {
@@ -1031,6 +1201,7 @@ async function start() {
   buildTop();
   draw();
   if (info.message) toast(info.message);
+  post("/api/mode", { mode }).catch(report);
   watch();
   setInterval(() => { if (document.hidden) get("/api/ping").catch(() => {}); }, 30000);
 }

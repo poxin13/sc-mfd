@@ -80,8 +80,9 @@ def checks(editor, folder):
         pass
     finally:
         other.close()
-    everything = ["/api/state", "/api/frame?after=-1", "/api/pictures?kind=marks", "/api/ping"]
-    paths = [("GET", p) for p in everything] + [("POST", p) for p in E.Editor.POST]
+    everything = ["/api/state", "/api/frame?after=-1", "/api/pictures?kind=marks", "/api/ping", "/api/mfd/picture?have=-1"]
+    posts = [*E.Editor.POST, "/api/mfd/show", "/api/mfd/button", "/api/stop"]
+    paths = [("GET", p) for p in everything] + [("POST", p) for p in posts]
     before = get("/api/state")[1]["rev"]
     site = f"http://127.0.0.1:{port}"
     bad = [{"X-Editor-Key": None}, {"X-Editor-Key": ""}, {"X-Editor-Key": key[:-1]}, {"X-Editor-Key": key + "x"},
@@ -124,7 +125,7 @@ def checks(editor, folder):
             ({"Content-Type": "application/json", "Content-Length": "-5"}, b"", 413),
             ({"Content-Type": "application/json", "Content-Length": "lots"}, b"", 413),
             ({"Content-Type": "application/json", "Content-Length": str(E.MAX_BODY + 1)}, b"", 413)):
-        for path in E.Editor.POST:
+        for path in posts:
             assert ask("POST", path, raw=raw, headers=headers)[0] == want, (headers, raw[:20], path)
     # a refused request always gets its reply, even if there's a lot of it left to read
     for n in range(40):
@@ -198,6 +199,31 @@ def checks(editor, folder):
     E.panels.Store.save = real
     assert status == 500 and "Permission denied" in reply["error"] and get("/api/state")[1]["unsaved"], "a failed save says so"
     print("saving: unsaved changes are kept, older versions too, and Discard can be undone")
+
+    # ---- your own color sets
+    blue = {k: [10 + n, 100, 250] for n, k in enumerate(P.COLORS)}
+    rev, draft = state["rev"], state["panel"]
+    status, reply = post("/api/sets/save", {"name": " Deep  blue ", "colors": blue})
+    assert status == 200 and reply["sets"] == [{"name": "Deep blue", "colors": blue}] == store.load_sets()[0]
+    for bad in ({"name": "deep BLUE", "colors": blue}, {"name": "Teal", "colors": blue}, {"name": "", "colors": blue},
+                {"colors": blue}, {"name": "X"}, {"name": "X", "colors": {"fg": [1, 2, 3]}}, {}):
+        status, reply = post("/api/sets/save", bad)
+        assert status == 422 and reply["where"] == "sets", bad
+    red = dict(blue, fg=[255, 0, 0])
+    reply = post("/api/sets/save", {"name": "DEEP blue", "colors": red, "replace": True})[1]
+    assert reply["sets"] == [{"name": "Deep blue", "colors": red}], "updated, and keeps its name"
+    post("/api/sets/save", {"name": "Second", "colors": blue})
+    assert post("/api/sets/rename", {"name": "Second", "to": "deep blue"})[0] == 422
+    assert post("/api/sets/rename", {"name": "Second", "to": ""})[0] == 422
+    reply = post("/api/sets/rename", {"name": "Second", "to": "SECOND"})[1]
+    assert [s["name"] for s in reply["sets"]] == ["Deep blue", "SECOND"], "you can change just its capitals"
+    assert len(post("/api/sets/rename", {"name": "nope", "to": "X"})[1]["sets"]) == 2
+    for bad in ({}, {"name": "nope"}, {"name": 5}):
+        assert len(post("/api/sets/delete", bad)[1]["sets"]) == 2
+    reply = post("/api/sets/delete", {"name": "SECOND"})[1]
+    assert [s["name"] for s in reply["sets"]] == ["Deep blue"] == [s["name"] for s in store.load_sets()[0]]
+    assert reply["rev"] == rev and reply["panel"] == draft, "color sets never change the panel"
+    print("color sets: saved straight away, and never change the panel")
 
     # ---- the live picture is exactly what the app draws
     # stop the clock and the server timer, so a picture only changes if the panel does
@@ -281,7 +307,7 @@ def checks(editor, folder):
     where = folder / "editor.json"
     assert E.already_open(where) is None
     where.write_text(json.dumps({"port": port, "key": key}), encoding="utf-8")
-    assert E.already_open(where) == editor.url
+    assert E.already_open(where) == (editor.url, E.BUILD) and len(E.BUILD) == 16
     opened = []
     E.webbrowser.open = opened.append
     (folder / "editor.log").write_text("the log of the one that's running", encoding="utf-8")

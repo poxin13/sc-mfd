@@ -43,6 +43,7 @@ class PowerRules:
         self.game = None                      # is Star Citizen running? None = not known yet
         self.manual = None if self.auto else True     # set by hand: True = on, False = off, None = automatic
         self.until = now + wake_min * 60 if awake else now    # automatic: stay on until then
+        self.showing = False                  # is it showing the editor's preview?
         self.on = awake or not self.auto
 
     def update(self, now, game):
@@ -59,6 +60,13 @@ class PowerRules:
                     self.manual = None
         self.on = self._decide(now)
         return self.on
+
+    def show(self, showing, now):
+        """It's on while it shows the editor's preview, and for a few minutes after."""
+        if self.showing and not showing and self.manual is None:
+            self.until = max(self.until, now + self.wake_min * 60)
+        self.showing = bool(showing)
+        self.on = self._decide(now)
 
     def button(self, now):
         """Any MFD button except the knob push. True = it turned the MFD on, so that press should
@@ -102,6 +110,8 @@ class PowerRules:
             self.until = now + (off_after_min or wake_min) * 60
 
     def _decide(self, now):
+        if self.showing:
+            return True
         if self.manual is not None:
             return self.manual
         return bool(self.game) or now < self.until
@@ -109,6 +119,8 @@ class PowerRules:
     def describe(self, now):
         """Short explanation for the tray icon."""
         if self.on:
+            if self.showing:
+                return "On: showing the editor's preview"
             if self.manual:
                 return "On until you turn it off"
             if self.game:

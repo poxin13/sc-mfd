@@ -14,13 +14,13 @@ import time
 import urllib.request
 from datetime import datetime
 
-from .config import ROOT
+from .config import DATA
 
 log = logging.getLogger("scmfd.hangar")
 
 APP_JS_URL = "https://exec.xyxyll.com/app.js"
 PAGE_URL = "https://exec.xyxyll.com/"
-CACHE_PATH = ROOT / "hangar_cache.json"
+CACHE_PATH = DATA / "hangar_cache.json"
 USER_AGENT = "scmfd-hangar/1.0"
 
 # Values from app.js v2.2.33 (2026-11-12), used until the first download works.

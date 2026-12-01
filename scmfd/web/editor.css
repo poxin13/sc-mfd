@@ -101,7 +101,11 @@ main {
 
 .stage { display: flex; flex-direction: column; gap: 12px; min-height: 0; padding: 14px 18px; }
 .stage-bar { display: flex; align-items: center; gap: var(--gap); min-height: 36px; }
-.playing { color: var(--quiet); min-width: 0; }
+.playing { color: var(--quiet); min-width: 0; flex: 1; }
+.on-mfd { flex: none; }
+.on-mfd::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: #66727d; }
+.on-mfd[aria-pressed="true"] { border-color: var(--good); }
+.on-mfd[aria-pressed="true"]::before { background: var(--good); box-shadow: 0 0 6px var(--good); }
 .safe { color: var(--quiet); font-size: 13px; text-align: center; }
 
 .switch { display: flex; flex: none; padding: 3px; border-radius: 9px; background: var(--surface); border: 1px solid var(--line); }
@@ -241,6 +245,13 @@ main {
 .looks.off .look { cursor: default; }
 
 /* ---- colors and groups ---- */
+.sets { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+.sets button { display: flex; flex-direction: column; align-items: stretch; gap: 7px; padding: 8px; white-space: normal; text-align: left; }
+.sets button[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.swatch { display: flex; height: 22px; border-radius: 4px; overflow: hidden; background: #000; }
+.swatch i { flex: 1; }
+.swatch i:first-child { flex: 3; }
+.set-name { font-size: 13px; line-height: 1.25; overflow-wrap: anywhere; }
 .color { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; }
 .color strong { display: block; font-weight: 600; }
 .color span { color: var(--quiet); font-size: 14px; }

@@ -16,14 +16,15 @@ os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
 
 import pygame  # noqa: E402
 
-from . import __version__, startup, styles, winmon  # noqa: E402
-from .config import ROOT, load_config, load_state, save_config, save_state  # noqa: E402
+from . import __version__, panel as panels, startup, styles, trial, winmon  # noqa: E402
+from .config import DATA, ROOT, load_config, load_state, save_config, save_state  # noqa: E402
 from .crt import CrtStartup  # noqa: E402
 from .hw import InputManager, vidpid  # noqa: E402
 from .keys import KeySender  # noqa: E402
 from .hangar import HangarStatus  # noqa: E402
 from .gamelog import GameLog  # noqa: E402
 from .lights import Lights, percent_to_level  # noqa: E402
+from .mirror import Mirror, PanelFile  # noqa: E402
 from .pages import MISL_CLEAR_INNER, CalPage, HSIPage, MenuPage, ShipPage, SysPage, TestPage, norm_label  # noqa: E402
 from .power import GameWatch, PowerRules, reached_menu  # noqa: E402
 from .render import (BASE, BLACK_MARK_PX, EDGE_LINE_PX, MARK_PX, Painter, apply_glow, inner_anchor, inner_edge_point, osb_anchor,  # noqa: E402
@@ -35,7 +36,8 @@ from .tray import SEPARATOR, Item, Tray  # noqa: E402
 from .wizard import MapWizard  # noqa: E402
 
 log = logging.getLogger("scmfd")
-PID_PATH = ROOT / "scmfd.pid"
+PID_PATH = DATA / "scmfd.pid"
+ALREADY_RUNNING = 3     # exit code if an MFD app is already running
 HELD_ACTIONS = {"power_off", "profile_1", "profile_2", "profile_3"}
 MONITOR_WAIT_S = 45     # how long to wait at start-up for the USB display to appear
 ANIMATION_FPS = 60      # while the startup animation plays, so it's smooth
@@ -90,8 +92,9 @@ def _lit(state):
 
 
 class App:
-    def __init__(self, args, cfg=None, keys=None):
-        """cfg = settings to use instead of config.json. keys = what to use instead of the real key sender."""
+    def __init__(self, args, cfg=None, keys=None, store=None):
+        """cfg = settings to use instead of config.json. keys = what to use instead of the real key sender.
+        store = where the saved panel is, to notice when it changes."""
         self.args = args
         self.cfg = load_config(write_back=not args.snapshot) if cfg is None else cfg
         self.style = styles.clean(self.cfg.get("style"))
@@ -122,6 +125,7 @@ class App:
         self._light_repeat = None        # [action, step, when to step again] while DAY / NGT is held
         self._mon_missing = False
         self._starts_with_windows = False
+        self.original = trial.original() if self.hardware else None     # an earlier version you can go back to
         self._next_tray = 0.0
         self.crt = CrtStartup()          # startup animation
         self._mfd_was_on = None          # None = the app has only just started
@@ -144,6 +148,10 @@ class App:
         self.mon = None
         self.hwnd = None
         self._dirty_at = None
+        self.panel_file = PanelFile(store) if store is not None else None
+        self.mirror = None             # Show on MFD, if there's an MFD to show it on
+        self.mirroring = False         # is the editor's preview on the MFD?
+        self._mirror_no = self._mirror_image = self._mirror_view = None
         self._next_mon_check = MONITOR_CHECK_S
         self._map_autostarted = False
         tcfg = self.cfg["telemetry"]
@@ -375,6 +383,8 @@ class App:
         self.mfd_screen = Screen(self.cfg["display"]["monitor"])
         self.mfd_lights = Lights(self.cfg["device"])
         self.tray = Tray("SC MFD")
+        self.mirror = Mirror()
+        self.mirror.start()
         threading.Thread(target=self._check_startup, name="startup", daemon=True).start()
         self._update_power()
         self._plan_off_again()
@@ -387,6 +397,7 @@ class App:
         for command in self.tray.poll():
             self.on_tray(command)
             self._next_tray = 0.0
+        self._update_mirror()
         was_on, game_was_running = self.power.on, self.power.game
         self.power.update(self.clock(), self._game_ready())
         if self.power.on != was_on:
@@ -404,6 +415,70 @@ class App:
         if self.t >= self._next_tray:
             self._next_tray = self.t + 0.5
             self.tray.show(f"SC MFD - {self._status()}", self.tray_menu(), on)
+
+    # ---- saved panels and Show on MFD ------------------------------------------------
+    def use_panel(self, panel):
+        """Use a changed panel straight away."""
+        panels.apply(panel, self.cfg)
+        self.paint.colors.update({k: tuple(v) for k, v in panel["colors"].items()})
+        self.style = styles.clean(panel["style"])
+        self.pages["SHIP"].reload()
+
+    def _mirror_blocked(self):
+        """Why the editor's preview can't be shown right now, or ""."""
+        if self.game_watch.running is not False:
+            return "game"            # it's running, or Windows can't tell
+        if self.mon is None or self._mon_missing:
+            return "screen"
+        if self.page.exclusive or getattr(self.page, "dirty", False):
+            return "setup"           # mapping buttons, or calibration that isn't saved yet
+        return ""
+
+    def _update_mirror(self):
+        mirror, now = self.mirror, self.clock()
+        if mirror is None or self.page is None:
+            return                   # there's no MFD to show it on, or the app is still starting
+        mirror.blocked = self._mirror_blocked() if not self.mirroring else (
+            "game" if self.game_watch.running is not False else "screen" if self.mon is None or self._mon_missing else "")
+        showing = mirror.showing
+        if showing and not self.mirroring:
+            log.info("showing the editor's preview: buttons go to the editor, and nothing is sent to the game")
+            self.page.on_leave()           # clears prompts, menus and held keys
+            self.popup, self._mirror_view = None, None
+            self.mirroring = True
+        elif self.mirroring and not showing:
+            log.info("stopped showing the editor's preview")
+            self.mirroring = False
+            self._mirror_no = self._mirror_image = None
+            self.page.on_enter()
+        if self.power.showing != self.mirroring:
+            self.power.show(self.mirroring, now)
+        if self.mirroring and (self.glow, self.brt) != self._mirror_view:
+            self._mirror_view = (self.glow, self.brt)
+            mirror.view(self.glow, self.brt)
+
+    def _stop_mirror(self):
+        """Turned off on the MFD or in the tray menu."""
+        if self.mirroring:
+            self.mirror.stop_showing()
+            self._update_mirror()
+
+    def _mirror_page(self, S):
+        """The editor's picture, with any popup from the knob or CONT on top."""
+        picture = self.mirror.picture()
+        if picture is not None and picture[0] != self._mirror_no:
+            self._mirror_no, size, pixels = picture
+            image = pygame.image.frombuffer(pixels, (size, size), "RGBA").convert()
+            self._mirror_image = image if size == S else pygame.transform.smoothscale(image, (S, S))
+        if self.sym is None or self.sym.get_width() != S:
+            self.sym = pygame.Surface((S, S), 0, 32)
+        self.paint.scale = S / BASE
+        if self._mirror_image is None or self._mirror_image.get_width() != S:
+            self.sym.fill((0, 0, 0))
+        else:
+            self.sym.blit(self._mirror_image, (0, 0))
+        self._draw_popup(self.sym, S)
+        return self.sym
 
     def _game_ready(self):
         """Is Star Citizen running and past its splash and loading screens, with its menu up? None = can't
@@ -483,6 +558,8 @@ class App:
         return (
             Item(self._status(), enabled=False),
             SEPARATOR,
+            Item("Open the panel editor", "editor"),
+            SEPARATOR,
             Item(f"Turn screen and button lights {'off' if rules.on else 'on'}", "toggle", default=True),
             Item("Automatic (follow Star Citizen)", "auto", checked=rules.auto),
             SEPARATOR,
@@ -499,7 +576,9 @@ class App:
             Item("After a button press, stay on for", enabled=rules.auto,
                  items=choices("wake", WAKE_CHOICES, rules.wake_min, minutes)),
             SEPARATOR,
-            Item("Start with Windows", "startup", checked=self._starts_with_windows),
+            *((Item("Start with Windows (still your original MFD app)", enabled=False),
+               Item("Go back to your original MFD app", "go-back")) if self.original else
+              (Item("Start with Windows", "startup", checked=self._starts_with_windows),)),
             Item("Restart the MFD app", "restart"),
             Item("Exit", "exit"),
         )
@@ -507,7 +586,13 @@ class App:
     def on_tray(self, command):
         name, _, value = command.partition(":")
         now = self.clock()
-        if name == "toggle":
+        if name == "editor":
+            self._start_program([sys.executable, "-m", "scmfd.editor"])
+        elif name == "go-back" and self.original:
+            self._start_program(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                 str(ROOT / "switch.ps1"), "-To", "Original", "-Yes"])
+        elif name == "toggle":
+            self._stop_mirror()
             self.power.toggle(now)
         elif name == "auto":
             self.power.set_auto(not self.power.auto, now)
@@ -532,7 +617,7 @@ class App:
             if not self.power.on and not self.power.button(now):
                 self.power.set(True, now)
             self.play_startup()
-        elif name == "startup":
+        elif name == "startup" and not self.original:
             threading.Thread(target=self._toggle_startup, name="startup", daemon=True).start()
         elif name == "restart":
             subprocess.Popen(["cmd", "/c", str(ROOT / "run.bat")], cwd=str(ROOT),
@@ -550,15 +635,29 @@ class App:
             self.restore_on_exit = False
             self.quit()
 
+    @staticmethod
+    def _start_program(command):
+        """Start another program that keeps running if this one closes."""
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        try:
+            subprocess.Popen(command, cwd=str(ROOT), creationflags=flags, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            log.exception("couldn't start %s", command[0])
+
     def _save_power(self):
         rules = self.power
         self.cfg["power"].update(auto=rules.auto, off_after_min=rules.off_after_min, wake_min=rules.wake_min)
         save_config(self.cfg)
 
     def _check_startup(self):
+        if self.original:
+            return
         self._starts_with_windows = startup.is_on()      # asks Windows, which can be slow at sign-in
 
     def _toggle_startup(self):
+        if self.original:
+            return           # the sign-in task belongs to the original app
         (startup.turn_off if startup.is_on() else startup.turn_on)()
         self._check_startup()
 
@@ -696,6 +795,13 @@ class App:
             if self.page.name == "MAP" and not self.page.done:
                 self.goto(self.profile_cfg(self.profile)["home"])
             return
+        if self.mirroring and kind == "button":
+            act = self.hw.button_action(e[1])
+            if act and act.startswith(("osb", "inner")):
+                self.mirror.button(act[3:] if act.startswith("osb") else f"i{act[5:]}", e[2])
+            elif act:
+                self.do_action(act, e[2], quiet=True)       # the knob, CONT, lights and switches still work
+            return
         page = self.page
         if page.raw_input:
             page.on_raw(e)
@@ -729,6 +835,7 @@ class App:
             # The real MFD turns fully off on every page. A preview can't: on always-lit pages (TEST) you
             # couldn't see it was off, and it would only look switched off after leaving the page.
             if down and (self.hardware or not self.page.force_on):
+                self._stop_mirror()
                 self.power.toggle(self.clock())
         elif act in ("mode_day", "mode_ngt"):
             if down:
@@ -838,6 +945,12 @@ class App:
             elif self.t >= when:
                 self.step_lights(step)
                 self._light_repeat[2] = self.t + LIGHT_REPEAT_S
+        new = self.panel_file.poll() if self.panel_file is not None else None
+        if new is not None:
+            log.info("the saved panel changed, so the MFD is using the new one")
+            self.use_panel(new)
+            if not self.mirroring:
+                self.popup_text("PANEL UPDATED")
         self.tel.update(dt)
         self.page.update(dt)
         self._update_alerts()
@@ -877,12 +990,14 @@ class App:
         if self.show_hidden_area:
             self._draw_hidden(panel, vx, vy, S)
         if self.display_on or self.page.force_on:
-            alert = self._alert_color()
+            alert = None if self.mirroring else self._alert_color()
             if not self.crt.active:
-                panel.blit(self._draw_page(S, alert), (vx, vy))
+                panel.blit(self._mirror_page(S) if self.mirroring else self._draw_page(S, alert), (vx, vy))
             else:
                 area = pygame.Rect(vx, vy, S, S)
-                page = self._draw_page(S) if self.crt.shows_page else None
+                page = None
+                if self.crt.shows_page:
+                    page = self._mirror_page(S) if self.mirroring else self._draw_page(S)
                 self.crt.draw(panel, area, page, self.paint.color("fg"), self.intensity())
                 if alert:
                     self._draw_alert_on_top(panel.subsurface(area), alert)
@@ -1179,6 +1294,8 @@ class App:
 
     def shutdown(self):
         self.keys.close()     # never leave a key down in the game
+        if self.mirror is not None:
+            self.mirror.close()
         if self._dirty_at is not None:
             self.save_state()
         if self.game_watch is not None:
@@ -1212,7 +1329,8 @@ def list_devices():
 
 
 def setup_logging(verbose, logfile):
-    handlers = [logging.FileHandler(ROOT / logfile, mode="w", encoding="utf-8")] if logfile else []
+    DATA.mkdir(parents=True, exist_ok=True)
+    handlers = [logging.FileHandler(DATA / logfile, mode="w", encoding="utf-8")] if logfile else []
     if sys.stderr is not None:
         handlers.append(logging.StreamHandler())
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO,
@@ -1234,19 +1352,24 @@ def main(argv=None):
     if args.list:
         list_devices()
         return
+    # Before touching the log: it belongs to the MFD app that's running, if there is one. This lock is the same one
+    # earlier versions use, so two versions can never react to the same button.
+    if not args.snapshot and not winmon.single_instance("SCMFD_single_instance"):
+        print("An MFD app is already running. Close it first (Exit in its tray menu).")
+        sys.exit(ALREADY_RUNNING)
     fullscreen = not (args.window or args.snapshot)
     setup_logging(args.verbose, "scmfd.log" if fullscreen else None if args.snapshot else "scmfd-window.log")
     log.info("SC MFD %s starting (pygame-ce %s)", __version__, pygame.version.ver)
     if args.snapshot:
         os.environ["SDL_VIDEODRIVER"] = "dummy"
     elif fullscreen:
-        if not winmon.single_instance("SCMFD_single_instance"):
-            log.info("already running - run stop.bat first (run.bat does this for you)")
-            return
         PID_PATH.write_text(str(os.getpid()))
 
-    app = App(args)
+    app = None
     try:
+        store = panels.Store()
+        cfg = panels.load_settings(store, write=not args.snapshot)
+        app = App(args, cfg=cfg, store=None if args.snapshot else store)
         app.start()
         if args.snapshot:
             app.snapshot(args.snapshot)
@@ -1256,7 +1379,8 @@ def main(argv=None):
         log.exception("crashed")
         raise
     finally:
-        app.shutdown()
+        if app is not None:
+            app.shutdown()
         if fullscreen:
             PID_PATH.unlink(missing_ok=True)
         log.info("stopped")

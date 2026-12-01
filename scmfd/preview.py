@@ -134,7 +134,8 @@ SITUATIONS = {
 
 class Preview:
     def __init__(self, panel, cfg=None, state=None):
-        for module in (app_mod, pages, wizard, config):
+        logging.getLogger("scmfd.pages").setLevel(logging.WARNING)      # it logs "sent", but nothing is
+        for module in (app_mod, pages, wizard, config, panels):
             module.save_config = _never
         app_mod.save_state = config.save_state = _never
         cfg = copy.deepcopy(cfg) if cfg is not None else config._merge(config.DEFAULTS, {})
@@ -185,11 +186,7 @@ class Preview:
     def set_panel(self, panel):
         """Show a changed panel straight away. Whatever's playing carries on."""
         self.panel = panel
-        app = self.app
-        panels.apply(panel, app.cfg)
-        app.paint.colors.update({k: tuple(v) for k, v in panel["colors"].items()})
-        app.style = styles.clean(panel["style"])
-        self.page.reload()
+        self.app.use_panel(panel)
         if self.demo is not None and self.demo not in panel["buttons"]:
             self.show("flying")
         elif self.demo is None and not self.can_show(self.situation):

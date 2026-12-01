@@ -118,7 +118,7 @@ DEFAULTS = {
     # How + and -, button marks and groups are drawn. See styles.py for the choices.
     "style": {},
     "profiles": {
-        "1": {"name": "FLT", "home": "HSI"},
+        "1": {"name": "FLT", "home": "SHIP"},
         "2": {"name": "SYS", "home": "SYS"},
         "3": {"name": "SUPT", "home": "MENU"},
     },
@@ -164,8 +164,18 @@ def load_config(write_back=True):
     return cfg
 
 
+# These belong to the panel, which has its own file (see panel.py), so they aren't saved here as well.
+PANEL_PARTS = (("sc_keys", "buttons"), ("ship_page", "groups"), ("colors",), ("style",))
+
+
 def save_config(cfg):
-    _write_json(CONFIG_PATH, cfg)
+    out = copy.deepcopy(cfg)
+    for *parents, last in PANEL_PARTS:
+        part = out
+        for name in parents:
+            part = part.get(name, {})
+        part.pop(last, None)
+    _write_json(CONFIG_PATH, out)
 
 
 def load_state():

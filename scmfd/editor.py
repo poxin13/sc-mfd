@@ -4,9 +4,11 @@
   python -m scmfd.editor --start-from FOLDER   start with the panel in older settings (FOLDER\\config.json)
 
 The page is only available on this PC. Its address has a new random key each time, and every request needs that key,
-so other websites can't change your panel. Nothing here sends keys or controls the MFD (see preview.py)."""
+so other websites can't change your panel. Nothing here sends keys or controls the MFD (see preview.py). With Show on
+MFD, the MFD app asks for pictures of the preview and decides whether to show them (see mirror.py)."""
 import argparse
 import copy
+import hashlib
 import hmac
 import json
 import logging
@@ -40,7 +42,23 @@ MAX_BODY = 256 * 1024
 MAX_UNDO = 200
 MERGE_S = 1.5            # typing in the same box counts as one change, unless you pause for this long
 DRAFT_SAVE_S = 1.0
+MFD_WAIT_S = 1.0         # how long the MFD app waits for a new picture before asking again
+MFD_GONE_S = 4.0         # the MFD app has closed if it hasn't asked for this long
+PAGE_GONE_S = 75.0       # the page has closed if it's been quiet for this long (hidden pages check in once a minute)
+MFD_BLOCKED = ("game", "screen", "setup", "starting")      # why the MFD app can't show the preview
 MODIFIERS = ("lctrl", "lshift", "lalt", "rctrl", "rshift", "ralt")
+
+
+def _build():
+    """Changes whenever any part of the app does."""
+    folder, total = Path(__file__).parent, hashlib.sha256()
+    for f in sorted(folder.rglob("*")):
+        if f.is_file() and "__pycache__" not in f.parts:
+            total.update(f.relative_to(folder).as_posix().encode() + b"\0" + f.read_bytes())
+    return total.hexdigest()[:16]
+
+
+BUILD = _build()
 
 
 class Conflict(Exception):
@@ -53,6 +71,8 @@ class Session:
     def __init__(self, store, cfg, state):
         self.store = store
         self.saved, self.message = store.load()
+        self.sets, problem = store.load_sets()
+        self.message = " ".join(m for m in (self.message, problem) if m)
         self.draft = copy.deepcopy(self.saved)
         self.draft_path = store.folder / "draft.json"
         self._save_draft_at = None
@@ -67,6 +87,8 @@ class Session:
             log.warning("couldn't read the unsaved changes: %s", e)
         self.undo_list, self.redo_list, self.merge = [], [], None
         self.rev = 1
+        self.mode = "edit"             # or "try": what the MFD's buttons do while the preview is on the MFD
+        self.picked = [0, ""]          # how many buttons have been chosen on the MFD, and the last one
         self.preview = Preview(self.draft, cfg, state)
 
     # ---- changes -------------------------------------------------------------
@@ -144,13 +166,42 @@ class Session:
         if self._save_draft_at is not None and time.monotonic() >= self._save_draft_at:
             self.save_draft()
 
+    # ---- your own color sets: saved straight away, and separate from the panel ----
+    def save_set(self, data):
+        """Add a color set. With "replace", update the one that already has this name."""
+        name = panels.clean_set_name(data.get("name"))
+        new = {"name": name, "colors": data.get("colors")}
+        at = self._set_at(name)
+        if at is not None and data.get("replace") is True:
+            new["name"] = self.sets[at]["name"]
+            self.sets = self.store.save_sets(self.sets[:at] + [new] + self.sets[at + 1:])
+        else:
+            self.sets = self.store.save_sets(self.sets + [new])
+        return self.changes()
+
+    def rename_set(self, data):
+        at, to = self._set_at(data.get("name")), panels.clean_set_name(data.get("to"))
+        if at is not None:
+            self.sets = self.store.save_sets(self.sets[:at] + [dict(self.sets[at], name=to)] + self.sets[at + 1:])
+        return self.changes()
+
+    def delete_set(self, data):
+        at = self._set_at(data.get("name"))
+        if at is not None:
+            self.sets = self.store.save_sets(self.sets[:at] + self.sets[at + 1:])
+        return self.changes()
+
+    def _set_at(self, name):
+        name = name.casefold() if isinstance(name, str) else None
+        return next((i for i, s in enumerate(self.sets) if s["name"].casefold() == name), None)
+
     # ---- what the page needs ---------------------------------------------------
     def changes(self, data=None):
         """Everything that can change."""
         labels, notes = self.preview.labels()
         return {"rev": self.rev, "panel": self.draft, "unsaved": self.draft != self.saved,
                 "can_undo": bool(self.undo_list), "can_redo": bool(self.redo_list),
-                "is_original": self.draft == self.store.original(), "labels": labels,
+                "is_original": self.draft == self.store.original(), "labels": labels, "sets": self.sets,
                 "notes": panels.check(self.draft) + notes,
                 "can_show": [name for name in SITUATIONS if self.preview.can_show(name)],
                 "pretty": {c: panels.pretty(c) for b in self.draft["buttons"].values() for c in panels.combos(b) if c}}
@@ -164,7 +215,7 @@ class Session:
                     original_colors=self.store.original()["colors"],
                     situations={k: t for k, (t, _) in SITUATIONS.items()}, view=self.preview.defaults,
                     limits={"lines": panels.MAX_LINES, "line": panels.MAX_LINE, "name": panels.MAX_NAME,
-                            "choices": panels.MAX_CHOICES},
+                            "choices": panels.MAX_CHOICES, "set_name": panels.MAX_SET_NAME},
                     modifiers=[[k, panels.key_name(k)] for k in MODIFIERS],
                     keys=[[k, panels.key_name(k)] for k in keys.SCAN if k not in MODIFIERS])
 
@@ -182,6 +233,23 @@ class Session:
 
     def let_go(self, data=None):
         self.preview.let_go()
+        return {}
+
+    def set_mode(self, data):
+        if data.get("mode") in ("edit", "try") and data["mode"] != self.mode:
+            self.mode = data["mode"]
+            self.preview.let_go()
+        return {}
+
+    def mfd_button(self, data):
+        """A button on the MFD itself, while the preview is on it: choose it here, or try it."""
+        key, down = data.get("button"), data.get("down")
+        if not isinstance(key, str) or not isinstance(down, bool) or key not in self.preview.places():
+            return {}
+        if self.mode == "try":
+            self.preview.press(key, down, yours=True)
+        elif down:
+            self.picked = [self.picked[0] + 1, key]
         return {}
 
     def view(self, data):
@@ -202,7 +270,8 @@ class Editor:
     GET = {"/api/state": "everything"}
     POST = {"/api/panel": "change", "/api/undo": "undo", "/api/redo": "redo", "/api/save": "save",
             "/api/discard": "discard", "/api/original": "original", "/api/show": "show", "/api/press": "press",
-            "/api/let-go": "let_go", "/api/view": "view", "/api/pretty": "pretty"}
+            "/api/let-go": "let_go", "/api/view": "view", "/api/pretty": "pretty", "/api/mode": "set_mode",
+            "/api/sets/save": "save_set", "/api/sets/rename": "rename_set", "/api/sets/delete": "delete_set"}
 
     def __init__(self, session, port=0):
         self.session = session
@@ -211,8 +280,14 @@ class Editor:
         self.stopping = False
         self.watched_at = -99.0
         self.idle = 0.0
-        self.news = threading.Condition()
+        self.news = threading.Condition(threading.RLock())
         self.no, self.frame_no, self.body, self.status = 0, 0, b"", "{}"
+        self.size = session.preview.area().w
+        self.show = False              # Show on MFD. This and the next three are only used with news locked
+        self.mfd_at, self.mfd_blocked = -99.0, ""      # when the MFD app last asked, and why it can't show it
+        self.page_at = time.monotonic()
+        # kept in memory, so the page always matches this version, even if the files are updated
+        self.files = {path: ((WEB / name).read_bytes(), kind) for path, (name, kind) in FILES.items()}
         self.server = Server(("127.0.0.1", port), Handler)
         self.server.editor = self
         self.port = self.server.server_address[1]
@@ -232,6 +307,48 @@ class Editor:
         if asleep:
             self.jobs.put(None)
 
+    # ---- Show on MFD -------------------------------------------------------------
+    def mfd(self):
+        """"closed" (the MFD app isn't running), why it can't show the preview, "ready" or "showing"."""
+        with self.news:
+            if time.monotonic() - self.mfd_at > MFD_GONE_S:
+                return "closed"
+            return self.mfd_blocked or ("showing" if self.show else "ready")
+
+    def set_show(self, on):
+        with self.news:
+            on = bool(on) and self.mfd() in ("ready", "showing")
+            changed, self.show = on != self.show, on
+            if changed:
+                log.info("Show on MFD: %s", "on" if on else "off")
+                self.news.notify_all()
+        if changed and not on:
+            self.jobs.put((Future(), self.session.let_go, ()))      # nothing stays pressed
+        return {"mfd": self.mfd()}
+
+    def _check_mfd(self):
+        with self.news:
+            gone = time.monotonic() - self.page_at > PAGE_GONE_S
+            if self.show and (gone or self.mfd() != "showing"):
+                self.set_show(False)
+
+    def mfd_picture(self, blocked, have):
+        """The MFD app asks for the preview: (its number, the picture), or None if it shouldn't be shown.
+        There's no picture if the MFD already has it."""
+        with self.news:
+            self.mfd_at, self.mfd_blocked = time.monotonic(), blocked if blocked in MFD_BLOCKED else "setup" if blocked else ""
+            if self.mfd_blocked and self.show:
+                self.set_show(False)
+            if not self.show and not self.news.wait_for(lambda: self.stopping or self.show, MFD_WAIT_S):
+                return None
+        self.watch()
+        with self.news:
+            self.news.wait_for(lambda: self.stopping or not self.show or (self.body and self.frame_no != have), MFD_WAIT_S)
+            self.mfd_at = time.monotonic()
+            if self.stopping or not self.show or not self.body:
+                return None
+            return self.frame_no, b"" if have == self.frame_no else self.body
+
     def stop(self):
         self.stopping = True
         self.jobs.put(None)
@@ -246,11 +363,13 @@ class Editor:
                 self._do_jobs(max(0.0, due - now) if watched else 0.5)
                 now = time.monotonic()
                 self.session.tick()
+                self._check_mfd()
                 if now - self.watched_at < WATCHED_S:
                     if now >= due:
                         self._draw(now - last)
                         last, due = now, max(due + 1 / FPS, now)
-                    self.idle = 0.0
+                    if now - self.page_at < WATCHED_S or self.show:
+                        self.idle = 0.0
                 else:
                     self.idle += min(now - last, 5.0)      # time asleep doesn't count
                     last = due = now
@@ -289,7 +408,7 @@ class Editor:
             except Exception:
                 log.exception("and it couldn't go back to flying")
             return
-        status = json.dumps(preview.status())
+        status = json.dumps(dict(preview.status(), mfd=self.mfd(), picked=self.session.picked))
         if changed or status != self.status or not self.body:
             if changed or not self.body:
                 squeeze = zlib.compressobj(1, zlib.DEFLATED, 31)       # gzip, quickly
@@ -298,6 +417,7 @@ class Editor:
                 body = self.body
             with self.news:
                 self.body, self.status, self.frame_no = body, status, preview.frame_no
+                self.size = preview.area().w
                 self.no += 1
                 self.news.notify_all()
 
@@ -393,6 +513,10 @@ class Handler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(key, self.editor.key.encode("utf-8")):
             self._refuse(403, "Open the editor with edit.bat")
             return False
+        if self.headers.get("X-From") != "mfd":
+            with self.editor.news:
+                self.editor.page_at = time.monotonic()
+                self.editor.idle = 0.0
         return True
 
     def do_GET(self):
@@ -404,8 +528,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path not in FILES:
                 self._refuse(404, "Not found")
                 return
-            name, kind = FILES[url.path]
-            self._send(200, (WEB / name).read_bytes(), kind)
+            self._send(200, *self.editor.files[url.path])
             return
         query = parse_qs(url.query)
 
@@ -427,9 +550,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, body, "application/octet-stream", headers)
         elif url.path == "/api/pictures":
             self._run(self.editor.session.pictures, query.get("kind", [""])[0])
+        elif url.path == "/api/mfd/picture":
+            new = self.editor.mfd_picture(query.get("blocked", [""])[0], number("have"))
+            if new is None:
+                self._send(200, b"", "application/octet-stream", [("X-Show", "0")])
+            else:
+                self._send(200, new[1], "application/octet-stream",
+                           [("X-Show", "1"), ("X-Frame", str(new[0])), ("X-Size", str(self.editor.size))])
         elif url.path == "/api/ping":
-            self.editor.idle = 0.0
-            self._json(200, {"scmfd": True})
+            self._json(200, {"scmfd": True, "build": BUILD})
         elif url.path in self.editor.GET:
             self._run(getattr(self.editor.session, self.editor.GET[url.path]))
         else:
@@ -440,8 +569,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._allowed(True):
             return
-        name = self.editor.POST.get(urlsplit(self.path).path)
-        if name is None:
+        path = urlsplit(self.path).path
+        name = self.editor.POST.get(path)
+        if name is None and path not in ("/api/mfd/show", "/api/mfd/button", "/api/stop"):
             self._refuse(404, "Not found")
             return
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
@@ -461,8 +591,19 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError):
             self._refuse(400, "That isn't something the editor understands")
             return
-        self.editor.idle = 0.0
-        self._run(getattr(self.editor.session, name), data)
+        if path == "/api/mfd/show":
+            self._json(200, self.editor.set_show(data.get("on") is True))
+        elif path == "/api/mfd/button":
+            if self.editor.mfd() == "showing":
+                self._run(self.editor.session.mfd_button, data)
+            else:
+                self._json(200, {})        # the MFD's buttons only work here while the preview is on it
+        elif path == "/api/stop":
+            self._json(200, {})
+            log.info("a newer version of the editor is starting, so this one is closing")
+            self.editor.stop()
+        else:
+            self._run(getattr(self.editor.session, name), data)
 
     def _run(self, fn, *args):
         try:
@@ -508,17 +649,41 @@ def start_from(old, folder):
     return panel
 
 
+def _open_url(url, key, body=None, timeout=2):
+    headers = {"X-Editor-Key": key, "X-From": "mfd"}      # this isn't the page
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))       # never through a proxy
+    with opener.open(urllib.request.Request(url, data=body, headers=headers), timeout=timeout) as reply:
+        return json.loads(reply.read(1000))
+
+
+def replace_older(path, build):
+    """Close an editor that's from a different version (it keeps its unsaved changes). True if it's closed."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        _open_url(f"http://127.0.0.1:{int(data['port'])}/api/stop", str(data["key"]), b"{}")
+    except (OSError, ValueError, KeyError, TypeError):
+        return False              # it's too old to be asked
+    for _ in range(40):
+        found = already_open(path)
+        if found is None and not path.exists():
+            return True
+        if found and found[1] != build:
+            return False          # another one has already taken its place
+        time.sleep(0.2)
+    return False
+
+
 def already_open(path):
-    """The address of an editor that's already running, or None."""
+    """(address, version) of an editor that's already running, or None."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         port, key = int(data["port"]), str(data["key"])
-        request = urllib.request.Request(f"http://127.0.0.1:{port}/api/ping", headers={"X-Editor-Key": key})
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))       # never through a proxy
-        with opener.open(request, timeout=2) as reply:
-            if json.loads(reply.read(1000)).get("scmfd") is True:
-                return f"http://127.0.0.1:{port}/#{key}"
-    except (OSError, ValueError, KeyError, TypeError):
+        reply = _open_url(f"http://127.0.0.1:{port}/api/ping", key)
+        if reply.get("scmfd") is True:
+            return f"http://127.0.0.1:{port}/#{key}", str(reply.get("build", ""))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return None
 
@@ -541,7 +706,10 @@ def main(argv=None):
         return
 
     where = args.folder / "editor.json"
-    url = already_open(where)
+    found = already_open(where)
+    if found and found[1] != BUILD and replace_older(where, found[1]):
+        found = None
+    url = found[0] if found else None
     if url:
         if args.no_browser:
             print(f"Already open: {url}", flush=True)

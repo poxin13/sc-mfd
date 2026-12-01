@@ -4,13 +4,15 @@ A panel never contains code, and only known settings are kept. What a button *do
 EJECT needing two presses) is part of the app, so editing a panel can't remove it."""
 import copy
 import json
+import logging
 import time
 from pathlib import Path
 
 from . import keys, styles
-from .config import DATA, DEFAULTS
+from .config import DATA, DEFAULTS, load_config, save_config
 from .pages import ShipPage
 
+log = logging.getLogger("scmfd.panel")
 FORMAT = 1
 KEEP_OLDER = 20        # saved versions to keep of each panel
 PRESETS = json.loads((Path(__file__).parent / "presets.json").read_text(encoding="utf-8"))
@@ -46,6 +48,7 @@ THEMES = {
                  fg=[95, 225, 240], info=[85, 205, 225], dim=[45, 125, 145]),
 }
 MAX_LINES, MAX_LINE, MAX_NAME, MAX_CHOICES = 3, 12, 30, 6
+MAX_SETS, MAX_SET_NAME = 40, 24      # your own color sets
 # A new panel: the usual places for things, but with no keys, because everyone's are different.
 STARTER = {
     "1": "weapons_up", "i1": "weapons", "2": "weapons_down", "i2": "thrusters_up", "3": "thrusters", "i3": "thrusters_down",
@@ -219,6 +222,37 @@ def clean(data):
     return out
 
 
+def clean_sets(data):
+    """Your color sets, as [{"name": ..., "colors": {...}}], or a PanelError. A panel has its own copy of its
+    colors, so changing or deleting a set never changes a panel."""
+    if not isinstance(data, list) or len(data) > MAX_SETS:
+        raise PanelError(f"You can have {MAX_SETS} color sets at most", "sets")
+    out, taken = [], {name.casefold() for name in THEMES}
+    for item in data:
+        if not isinstance(item, dict):
+            raise PanelError("That isn't a color set", "sets")
+        name = clean_set_name(item.get("name"))
+        if name.casefold() in taken:
+            raise PanelError(f"There's already a color set called {name}", "sets")
+        taken.add(name.casefold())
+        colors = item.get("colors")
+        if not isinstance(colors, dict) or any(k not in colors for k in COLORS):
+            raise PanelError("A color set needs every color", "sets")
+        out.append({"name": name, "colors": {k: _rgb(colors[k], "sets") for k in COLORS}})
+    return out
+
+
+def clean_set_name(name):
+    if not isinstance(name, str):
+        raise PanelError("Give the color set a name", "sets")
+    name = " ".join(name.split())
+    if not name:
+        raise PanelError("Give the color set a name", "sets")
+    if len(name) > MAX_SET_NAME or not name.isprintable():
+        raise PanelError(f"A color set's name can have {MAX_SET_NAME} letters at most", "sets")
+    return name
+
+
 def starter():
     """A new panel with the usual buttons, but no keys."""
     return clean({"format": FORMAT, "name": "SHIP", "groups": copy.deepcopy(STARTER_GROUPS),
@@ -256,6 +290,25 @@ def apply(panel, cfg):
     cfg.setdefault("ship_page", {})["groups"] = copy.deepcopy(panel["groups"])
     cfg["colors"].update(copy.deepcopy(panel["colors"]))
     cfg["style"] = copy.deepcopy(panel["style"])
+
+
+def load_settings(store, write=True):
+    """The app's settings with the saved panel in them. If config.json still has its own buttons (from before
+    panels had their own files), they become the panel first, so they're never lost."""
+    cfg = load_config(write_back=False)
+    if write and cfg["sc_keys"]["buttons"] and not store.original_path.exists() and not store.path.exists():
+        try:
+            store.start_from(cfg)
+        except (PanelError, OSError) as e:
+            log.error("config.json's buttons couldn't be made into a panel, so it's been left alone: %s", e)
+            return cfg
+    panel, message = store.load()
+    if message:
+        log.warning("%s", message)
+    if write:
+        save_config(cfg)
+    apply(panel, cfg)
+    return cfg
 
 
 # ---- things to point out ---------------------------------------------------------
@@ -378,13 +431,15 @@ class Store:
     """Your panel's files, all inside my-setup:
     panels/ship.json    the saved panel
     original/ship.json  the panel you started with, which is never changed
-    older/              earlier saved versions (the last 20)"""
+    older/              earlier saved versions (the last 20)
+    colors.json         your own color sets, for any panel"""
 
     def __init__(self, folder=DATA):
         self.folder = Path(folder)
         self.path = self.folder / "panels" / "ship.json"
         self.original_path = self.folder / "original" / "ship.json"
         self.older = self.folder / "older"
+        self.sets_path = self.folder / "colors.json"
 
     @staticmethod
     def read(path):
@@ -397,11 +452,30 @@ class Store:
         try:
             return self.read(self.path), ""
         except (OSError, ValueError) as e:
-            bad = self.older / f"unreadable {time.strftime('%Y-%m-%d %H-%M-%S')}.json"
-            bad.parent.mkdir(parents=True, exist_ok=True)
-            bad.write_bytes(self.path.read_bytes())
+            kept = self._keep_unreadable(self.path)
             return self.original(), f"Your saved panel couldn't be read ({e}), so this is the one you started with. " \
-                                    f"The unreadable file was kept as {bad.name}."
+                                    f"The unreadable file was kept as {kept}."
+
+    def _keep_unreadable(self, path):
+        bad = self.older / f"unreadable {path.stem} {time.strftime('%Y-%m-%d %H-%M-%S')}.json"
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_bytes(path.read_bytes())
+        return bad.name
+
+    def load_sets(self):
+        """(your color sets, a message if something went wrong)"""
+        if not self.sets_path.exists():
+            return [], ""
+        try:
+            return clean_sets(json.loads(self.sets_path.read_text(encoding="utf-8"))), ""
+        except (OSError, ValueError) as e:
+            kept = self._keep_unreadable(self.sets_path)
+            return [], f"Your color sets couldn't be read ({e}). The file was kept as {kept}."
+
+    def save_sets(self, sets):
+        sets = clean_sets(sets)
+        _write(self.sets_path, sets)
+        return sets
 
     def original(self):
         return self.read(self.original_path) if self.original_path.exists() else starter()
