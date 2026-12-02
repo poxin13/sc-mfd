@@ -16,7 +16,7 @@ from collections import deque
 os.environ["SDL_VIDEODRIVER"] = "dummy"      # no window: this must come before the app is loaded
 import pygame  # noqa: E402
 
-from . import app as app_mod, config, layout, pages, panel as panels, styles, widgets, wizard  # noqa: E402
+from . import app as app_mod, config, effects as fx_mod, layout, pages, panel as panels, styles, widgets, wizard  # noqa: E402
 from .render import apply_glow, inner_anchor, inner_edge_point, osb_anchor, osb_edge_point  # noqa: E402
 from .telemetry import ShipData  # noqa: E402
 
@@ -131,6 +131,9 @@ SITUATIONS = {
     "nav": ("NAV mode", ""),
     "quantum": ("Quantum travel", ""),
     "on_foot": ("On foot", ""),
+    "seat": ("Sitting down", ""),
+    "ship_power": ("Ship power", ""),
+    "death": ("Death", ""),
     "hangar": ("Hangar closing", ""),
     "inactive": ("Game not active", ""),
     "startup": ("Startup animation", ""),
@@ -141,6 +144,7 @@ class Preview:
     def __init__(self, panel, cfg=None, state=None, panel_id=None):
         """panel_id: which of your panels this is, for buttons that open one."""
         logging.getLogger("scmfd.pages").setLevel(logging.WARNING)      # it logs "sent", but nothing is
+        logging.getLogger("scmfd.effects").setLevel(logging.WARNING)    # ...and every effect, each time round
         for module in (app_mod, pages, wizard, config, panels):
             module.save_config = _never
         app_mod.save_state = config.save_state = _never
@@ -301,6 +305,7 @@ class Preview:
     def _base(self):
         self.let_go()
         self.app.crt.stop()
+        self.app.crt_off.stop()
         self.ship.reset()
         self.active = "starcitizen.exe"
         zone = self.app.gamelog.now
@@ -313,6 +318,7 @@ class Preview:
         page.switched_on, page.note = {}, ("", "fg", -1.0)
         app.popup, app.hit_until, app.misl_ignored, app.misl_preview_until = None, -1.0, False, -1.0
         app.signal_lost_until, app._eject_watch = -1.0, None    # an eject never carries into another situation
+        app.fx.reset()                                          # ...and nor does any other effect
         app.osb_flash = app.inner_flash = (0, -1.0)
         page.fg_ok, page._next_fg = True, -1.0
         self.keys.events.clear()
@@ -461,7 +467,33 @@ class Preview:
     def _steps_inactive(self):
         def change():
             self.active = "notepad.exe"
-        return self._still("Buttons never send keys to other programs", change)
+        return self._still("Buttons never send keys to other programs, and they dim", change)
+
+    def _steps_seat(self):
+        def stand():
+            ship = self.ship
+            ship.ship, ship.locomotion, ship.on_foot, ship.crew_role = None, "ON_FOOT", True, None
+
+        def sit():
+            ship = self.ship
+            ship.ship, ship.locomotion, ship.on_foot, ship.crew_role = "RSI ZEUS CL", "SEATED", False, "PILOT"
+        return [(1.4, "On foot", stand),
+                (3.2, "You sit down: DATA LINK, and the buttons come in. Unless it's off in Settings", sit),
+                (2.0, "You get up: the buttons flicker as the link drops", stand)]
+
+    def _steps_ship_power(self):
+        def power(on):
+            self.ship.power.update({k: on for k in SYSTEMS})
+        return [(1.0, "Ready", lambda: power(True)),
+                (2.4, "The ship's power goes off: the picture collapses. Unless it's off in Settings", lambda: power(False)),
+                (2.6, "Back on: it warms up", lambda: power(True))]
+
+    def _steps_death(self):
+        fx = self.app.fx
+        return [(1.0, "Flying", None),
+                (fx_mod.DEAD_STATIC_S + 1.8, "You die: static, then dim until you respawn. Unless it's off in Settings",
+                 lambda: fx.event("ACTOR_DEAD", "the preview")),
+                (2.6, "You respawn: it warms up", lambda: fx.event("ACTOR_RESPAWN", "the preview"))]
 
     def _steps_startup(self):
         def play():
@@ -669,6 +701,7 @@ class Preview:
         app = self.app
         keep = app.page, app.style, app.tel, app.popup, app.glow, app.brt, app.hit_until, app.misl_alert
         own = {k: v for k, v in app.paint.colors.items() if k.startswith("button ")}
+        app.fx.quiet = True             # whatever's playing doesn't get into the pictures
         buttons, groups = app.cfg["sc_keys"]["buttons"], app.cfg["ship_page"]["groups"]
         out = {}
         try:
@@ -699,6 +732,7 @@ class Preview:
         finally:
             app.page, app.style, app.tel, app.popup, app.glow, app.brt, app.hit_until, app.misl_alert = keep
             app.cfg["sc_keys"]["buttons"], app.cfg["ship_page"]["groups"] = buttons, groups
+            app.fx.quiet = False
             app.paint.colors.update(own)        # the sample page doesn't have the buttons' own colors
         return out
 

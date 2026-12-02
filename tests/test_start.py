@@ -144,6 +144,7 @@ def look_after(secs=3.0):
         results["on"], results["ready"] = app.power.on, bool(app._game_ready())
         results["tray"] = bool(app.tray._hwnd and app.tray._thread.is_alive())
         results["commands"], results["writes"] = list(commands), list(writes)
+        results["dimmed"] = app.fx.dim_k          # the game isn't the window in front (1), or it is (0)
         results["ok"] = True
     except BaseException as e:
         results["error"] = e
@@ -254,7 +255,9 @@ if CASE == "show on mfd":
     assert results["showed"] and results["swapped"] and power[0] == S.OFF and S.ON in power
 else:
     assert power and set(power) == {S.ON if expect_on else S.OFF}, (power, "always sent, even if it says so already")
-    assert results["writes"][-1] == L.report(L.percent_to_level(app.lights) if expect_on else 0)
+    # your usual level, or its lowest step while the game isn't the window in front (one of the effects)
+    level = L.percent_to_level(min(app.lights, A.LIGHT_STEP) if results["dimmed"] == 1 else app.lights)
+    assert results["dimmed"] in (0, 1) and results["writes"][-1] == L.report(level if expect_on else 0), results["dimmed"]
 assert (app.mon is mfd) == connected
 assert FakeDdc.v[S.POWER] == S.ON, "closing leaves the screen on"
 assert not app.tray._thread.is_alive() and not sent

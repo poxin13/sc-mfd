@@ -2,6 +2,7 @@
 
 A dot warms up in the middle, stretches into a glowing line, and the line opens into the page. The page
 then settles: a small bounce while the glow and scan lines fade. app.py decides when to play it.
+CrtCollapse plays it the other way, when the ship's power goes off.
 """
 import math
 
@@ -155,3 +156,58 @@ class CrtStartup:
         step = max(2, round(SCAN_STEP_PX * k))
         for y in range(area.top, area.bottom, step):
             panel.fill((m, m, m), (area.x, y, area.width, step // 2), special_flags=pygame.BLEND_RGB_MULT)
+
+
+# the ship's power going off: the picture squeezes into a line, the line into a dot, the dot fades, and after a moment
+# of black the page fades back in (the MFD itself still works, so you can turn the power back on)
+SQUEEZE_S, SHRINK_S, FADE_S, DARK_S, BACK_S = 0.22, 0.18, 0.30, 0.15, 0.35
+SHRINK_AT = SQUEEZE_S
+FADE_AT = SHRINK_AT + SHRINK_S
+BACK_AT = FADE_AT + FADE_S + DARK_S
+COLLAPSE_S = BACK_AT + BACK_S
+
+
+class CrtCollapse(CrtStartup):
+    """An old CRT switching off. Same beam as the startup animation, played the other way."""
+
+    @property
+    def shows_page(self):
+        return self.stage == "play" and (self.t < SHRINK_AT or self.t >= BACK_AT)
+
+    def start(self, delay=0.0):
+        self.stage, self.t = "play", 0.0
+
+    def update(self, dt, screen_on=True):
+        if self.stage == "play":
+            self.t += min(dt, MAX_STEP_S)
+            if self.t >= COLLAPSE_S:
+                self.stage = None
+
+    def draw(self, panel, area, page, color, level):
+        if self.stage != "play":
+            return
+        size, k = area.width, area.width / BASE
+        cx, cy = area.center
+        self._make_beam(size, color)
+        clip = panel.get_clip()
+        panel.set_clip(area)
+        if self.t < SHRINK_AT:
+            p = _smooth(self.t / SQUEEZE_S)
+            height = max(2, round(4 * k), round(size * (1 - p)))
+            band = pygame.transform.smoothscale(page, (size, height))
+            band.fill([round(c * WASH * 3 * p * level) for c in color[:3]], special_flags=pygame.BLEND_RGB_ADD)
+            panel.blit(band, (area.x, cy - height // 2))
+            self._draw_scan_lines(panel, area, k, SCAN_DARK * p)
+            self._draw_line(panel, cx, cy, size / 2, level * p)
+        elif self.t < FADE_AT:
+            p = _smooth((self.t - SHRINK_AT) / SHRINK_S)
+            self._draw_line(panel, cx, cy, (1 - p) * size / 2, level)
+            self._draw_dot(panel, cx, cy, DOT_SIZE * p, level * p)
+        elif self.t < BACK_AT - DARK_S:
+            p = _smooth((self.t - FADE_AT) / FADE_S)
+            self._draw_dot(panel, cx, cy, DOT_SIZE * (1 - 0.7 * p), level * (1 - p))
+        elif self.t >= BACK_AT:
+            back = page.copy()
+            _dim(back, _smooth((self.t - BACK_AT) / BACK_S))
+            panel.blit(back, area.topleft)
+        panel.set_clip(clip)

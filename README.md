@@ -54,7 +54,7 @@ It works offline, and closes by itself about 10 minutes after you close the page
 | **Colors** | Built-in and [your own color sets](#your-own-color-sets), plus preview-only glow and brightness |
 | **Groups** | Which buttons belong together, on any side |
 | **Settings** | The MFD app's own settings, and Setup. See [Settings](#settings). |
-| **Beside the preview** | 17 situations, such as gear and VTOL moving, EJECT, HIT, missile, NAV mode and quantum travel |
+| **Beside the preview** | 20 situations, such as gear and VTOL moving, EJECT, HIT, missile, NAV mode, quantum travel, and each [effect](#effects) |
 | **Show on MFD** | Shows the preview on the MFD too. See [Show on MFD](#show-on-mfd). |
 
 Every change shows straight away. **Save** keeps it, **Undo** and **Redo** step through changes, and **Discard** goes
@@ -164,8 +164,8 @@ the one that's showing. If a panel can't be read, the MFD keeps the version it h
 ## Settings
 
 The **Settings** tab has the MFD app's own settings: the screen backlight, button lights and flashing them on HIT and
-missile, turning on and off with Star Citizen, Start with Windows, the startup animation, SIGNAL LOST after an eject
-and button sounds. They aren't part of a panel, so they're used and saved straight away. They need the MFD app to be
+missile, turning on and off with Star Citizen, Start with Windows, the startup animation, the [effects](#effects) and
+button sounds. They aren't part of a panel, so they're used and saved straight away. They need the MFD app to be
 running, because it checks and saves them itself. The tray menu only has what you'd do now: open the editor, turn the
 screen and lights on or off, restart and exit.
 
@@ -207,14 +207,33 @@ same way, then restart the RSI Launcher.
   **Test HIT** and **Test missile** show a whole alert, border too, and turn the MFD on first. The lights don't flash
   while the MFD is off, and the screen's own brightness never changes.
 - **Screen backlight:** the screen's own brightness steps. This MFD's screen has 9, from 1 (dimmest) to 9 (brightest).
-- **EJECT:** the first press shows a big warning that nothing covers, until you press again or it times out. Once EJECT
-  is sent, the screen shows **SIGNAL LOST** for a moment, but only if the game's telemetry says you've left the ship
-  within a few seconds: not every ship can eject. Any button brings the picture back sooner, and the ship's HIT and
-  missile alerts don't show over it, because you've left the ship. You can switch it off in Settings. `scmfd.log` has
-  an `eject` line for everything the game reported in those seconds.
+- **EJECT:** the first press shows a big warning that nothing covers, until you press again or it times out.
 - **REFUEL COMPLETE** pops up for 4 seconds when Landing Services has finished refuelling, from the game's own
   notification in Game.log. The game doesn't say which fuel, so one message covers both. Only the notification's title
   is read. There's no message for missiles or ammo, and no quantum fuel warning, because the game doesn't send those.
+
+### Effects
+
+Short effects that make the MFD feel like part of the ship. Each one can be switched off in **Settings**, and each is
+one of the preview's situations, so you can watch it first.
+
+- **Not in front:** while the game isn't the window in front, the buttons don't send anything (as always), and their
+  labels, marks and lights dim. They come back as soon as the game is in front. The page itself stays as it is.
+- **Sitting down:** the buttons go dark and come in from the top behind a scan line, the button lights come up, and
+  **DATA LINK** with your seat (pilot, gunner or crew) types out the ship's name where messages go. **Getting up**,
+  the buttons and lights flicker as the link drops.
+- **Ship power:** turning the ship's power off collapses the picture like an old CRT, into a line, then a dot, then
+  back to the page, powered down. Turning it on warms it up, like the startup animation.
+- **Death:** static and **SIGNAL LOST**, then the page dims until you respawn, which warms it up again. It comes from
+  the game's telemetry, or Game.log's line for your own death.
+- **SIGNAL LOST after EJECT:** for 5 seconds, but only if the game's telemetry says you've left the ship within 3
+  seconds of EJECT, because not every ship can eject.
+
+Any button ends an effect, and still does its job. The HIT and missile borders still show over them, except once
+you've ejected or died, when they aren't yours. The DATA LINK message never covers the exec hangar. Effects only follow
+what the game reports, so they need its [telemetry](#star-citizens-telemetry), and `scmfd.log` says what each one saw:
+the `eject` and `effect` lines, and a `game event` line for everything the game reports, such as sitting down and
+dying.
 
 ## The MFD app
 
@@ -306,6 +325,7 @@ tests/          run each with python
   test_settings.py  the MFD app's side of the Settings tab, and its setup checks
   test_groups.py    groups on any side, in every style
   test_eject.py     EJECT's big warning, and SIGNAL LOST after it
+  test_effects.py   the effects: dimming, the data link, the ship's power and death
   test_update.py    a newer editor replacing an older one
   check_my_panel.py    for the author: compares a panel that's been through the editor with a private record of
                        an earlier version, then again with a library, after showing other panels

@@ -1813,10 +1813,18 @@ function settingsPane() {
     section("Startup animation",
       onOff("animation", "Play it at turn-on and when Star Citizen starts", s.animation, "animation"),
       el("div", { className: "buttons" }, button("Play it now", () => setApp("play-animation")))),
-    section("After EJECT",
-      onOff("signal_lost", "Show SIGNAL LOST for a moment, as if the ship's feed had cut out", s.signal_lost, "signal-lost"),
-      el("p", { className: "hint" }, "Only once the game's telemetry says you've left the ship, because not every ship can eject. "
-        + "Any button brings the picture back sooner, and the ship's HIT and missile alerts don't show over it.")),
+    section("Effects",
+      onOff("signal_lost", "After EJECT: SIGNAL LOST for a moment, as if the ship's feed had cut out", s.signal_lost, "signal-lost"),
+      el("p", { className: "hint" }, "Only once the game's telemetry says you've left the ship, because not every ship can eject."),
+      ...(s.effects ? [
+        onOff("effect_dim", "Dim the button labels and lights while the game isn't the window in front", s.effects.dim, "effect:dim"),
+        onOff("effect_link", "DATA LINK and the ship's name when you sit down, and a flicker when you get up", s.effects.link, "effect:link"),
+        onOff("effect_ship_power", "The picture collapses like an old CRT when the ship's power goes off, and warms up when it comes on",
+          s.effects.ship_power, "effect:ship_power"),
+        onOff("effect_death", "Static when you die, then dim until you respawn", s.effects.death, "effect:death"),
+      ] : []),
+      el("p", { className: "hint" }, "Any button ends an effect and still does its job. HIT and missile alerts still show over "
+        + "them, except once you've ejected or died, when they aren't yours. Each one is in the preview's situations.")),
     section("Button sounds",
       field("Sound", choose("sound", s.sounds, s.sound, "sound"), "Only buttons make sounds, never alerts."),
       field("Volume", choose("sound-volume", s.volumes.map((v) => [v, `${v}%`]), s.volume, "sound-volume", off)),

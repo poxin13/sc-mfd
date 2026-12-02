@@ -20,7 +20,8 @@ import pygame  # noqa: E402
 
 from . import __version__, checks, panel as panels, startup, styles, winmon  # noqa: E402
 from .config import DATA, FROZEN, ROOT, load_config, load_state, program, save_config, save_state  # noqa: E402
-from .crt import CrtStartup  # noqa: E402
+from .crt import CrtCollapse, CrtStartup  # noqa: E402
+from .effects import LINK_TYPE_S, NAMES as EFFECT_NAMES, Effects, level as fx_level  # noqa: E402
 from .hw import InputManager, vidpid  # noqa: E402
 from .keys import KeySender  # noqa: E402
 from .hangar import HangarStatus  # noqa: E402
@@ -193,6 +194,7 @@ class App:
         self._telemetry_at = -99.0
         self._next_tray = 0.0
         self.crt = CrtStartup()          # startup animation
+        self.crt_off = CrtCollapse()     # the ship's power going off
         self._mfd_was_on = None          # None = the app has only just started
         self._ready_session = None       # the launch of Star Citizen that has reached its menu
         self._off_again = []             # when to send "off" again, see OFF_AGAIN_S
@@ -209,6 +211,8 @@ class App:
         self.page = None
         self.sym = None
         self.soft_areas = []      # (rect, level) to dim after the glow, see soften()
+        self.fx_boxes = []        # (rect, level): labels an effect dims, after the glow
+        self._fx_mask = None
         self.mon = None
         self.hwnd = None
         self._dirty_at = None
@@ -237,6 +241,9 @@ class App:
         d = self.cfg["display"]
         self.paint = Painter(d["font"], self.cfg["colors"])
         self.hint_paint = Painter(d["font"], {"fg": (110, 110, 110)})
+        # short effects that follow the game (each one can be switched off in Settings): not in snapshots, whose
+        # ship data is made up one picture at a time, but in the MFD app and the editor's preview
+        self.fx = Effects(self, live=not args.snapshot or bool(getattr(args, "editor", False)))
 
     # ---- setup ----------------------------------------------------------------
     def start(self):
@@ -492,7 +499,8 @@ class App:
         HIT blinks exactly like the screen's border, and a missile fades like it. Off when the MFD is off."""
         if not on:
             return 0
-        if self.alert_flash and self.t >= self.signal_lost_until:       # after an eject, the ship's alerts aren't yours
+        # after an eject, or once you're dead, the ship's alerts aren't yours
+        if self.alert_flash and self.t >= self.signal_lost_until and not self.fx.alerts_hidden:
             bright, since = percent_to_level(self.alert_flash), self.t - self._flash_preview_at
             hit_preview, fade_preview = since < FLASH_PREVIEW_S[0], since < sum(FLASH_PREVIEW_S)
             if self.t < self.hit_until or hit_preview:
@@ -500,7 +508,8 @@ class App:
             if self.misl_alert or fade_preview:
                 # in steps, so the lights aren't told something new every frame
                 return round(bright * self._missile_fade(math.floor(self.t * FADE_STEPS_HZ) / FADE_STEPS_HZ))
-        return percent_to_level(self.lights)
+        # dimmed while the game isn't in front, or once you're dead, and coming up with the data link
+        return self.fx.light_level(percent_to_level(self.lights), percent_to_level(min(self.lights, LIGHT_STEP)))
 
     def _hit_blink_on(self):
         """HIT's border blinks four times a second: is it on now?"""
@@ -682,6 +691,14 @@ class App:
         if self.crt.active:
             log.info("startup animation stopped: %s", why)
             self.crt.stop()
+        if self.crt_off.active:
+            log.info("power-off animation stopped: %s", why)
+            self.crt_off.stop()
+
+    @property
+    def animating(self):
+        """Something on the screen is moving, so it's drawn more often."""
+        return self.crt.active or self.crt_off.active or self.fx.moving
 
     def play_startup(self, why="play it now"):
         """Play the startup animation, waiting for the MFD screen to light up first if it was off."""
@@ -757,6 +774,7 @@ class App:
             "flash": self.alert_flash, "flash_choices": [0, *FLASH_CHOICES],
             "animation": bool(self.cfg["startup_animation"].get("enabled", True)),
             "signal_lost": bool(self.cfg["eject"].get("signal_lost", True)),
+            "effects": {name: self.fx.on(name) for name in EFFECT_NAMES},
             "sound": self.sounds.style, "sounds": [list(x) for x in SOUND_STYLES.items()], "volume": self.sounds.volume,
             "volumes": list(SOUND_VOLUMES), "sound_problem": bool(self.sounds.problem),
             "startup": bool(self._starts_with_windows),
@@ -865,6 +883,11 @@ class App:
         elif name == "signal-lost" and value in ("on", "off"):
             self.cfg["eject"]["signal_lost"] = value == "on"
             save_config(self.cfg)
+        elif name == "effect":
+            which, _, on = value.partition(":")
+            if which in EFFECT_NAMES and on in ("on", "off"):
+                self.cfg.setdefault("effects", {})[which] = on == "on"
+                save_config(self.cfg)
         elif name == "play-animation":
             if not self.power.on and not self.power.button(now):
                 self.power.set(True, now)
@@ -1064,8 +1087,11 @@ class App:
         sound = (e[0] == "button" and e[2] and page is not None and not page.exclusive
                  and (self.hw.button_action(e[1]) or "").startswith(("osb", "inner")))
         self.sound_result = None
-        if e[0] == "button" and e[2] and self.t < self.signal_lost_until:
-            self.signal_lost_until = -1.0         # any button brings the picture back, and still does its job
+        if e[0] == "button" and e[2]:
+            # any button brings the picture back, or ends an effect, and still does its job
+            if self.t < self.signal_lost_until:
+                self.signal_lost_until = -1.0
+            self.fx.skip()
         self._handle_input(e)
         if sound:
             self.sounds.play(self.sound_result or "press")      # after any keys have been sent
@@ -1118,7 +1144,7 @@ class App:
             self.signal_lost_until = self.t + SIGNAL_LOST_S
             log.info("ejected: SIGNAL LOST")
 
-    def _draw_signal_lost(self, sym, S):
+    def _draw_static(self, sym, S, title="SIGNAL LOST", under="NO CARRIER"):
         """Faint static, a rolling band, and SIGNAL LOST. It never flashes, and alert borders still go on top."""
         p = self.paint
         dim = p.color("dim")
@@ -1133,8 +1159,8 @@ class App:
         r = pygame.Rect(0, 0, round(S * 0.6), p.px(120))
         r.center = (S // 2, mid)
         p.tile(sym, r, (0, 0, 0), cut=8)
-        p.text(sym, "SIGNAL LOST", (S / 2, mid - p.px(16) - p.cap_shift(p.px(50))), size=50, color="fg")
-        p.text(sym, "NO CARRIER", (S / 2, mid + p.px(34) - p.cap_shift(p.px(22))), size=22, color="dim")
+        p.text(sym, title, (S / 2, mid - p.px(16) - p.cap_shift(p.px(50))), size=50, color="fg")
+        p.text(sym, under, (S / 2, mid + p.px(34) - p.cap_shift(p.px(22))), size=22, color="dim")
 
     def _handle_input(self, e):
         kind = e[0]
@@ -1312,7 +1338,7 @@ class App:
         fps = max(5, int(self.cfg["display"]["fps"]))
         while self.running:
             on = self.display_on or self.page.force_on
-            dt = clock.tick(ANIMATION_FPS if self.crt.active else fps if on else 10) / 1000.0
+            dt = clock.tick(ANIMATION_FPS if self.animating else fps if on else 10) / 1000.0
             for ev in pygame.event.get():
                 self.handle_event(ev)
             self.update(dt)
@@ -1335,6 +1361,7 @@ class App:
             self._follow_book()
         self.tel.update(dt)
         self._update_eject()
+        self.fx.update(dt)
         self.page.update(dt)
         self._update_alerts()
         self._update_news()
@@ -1344,6 +1371,8 @@ class App:
             self.crt.update(dt, self.mfd_screen is None or self.mfd_screen.lit)
             if not self.crt.active:
                 log.info("startup animation finished")
+        if self.crt_off.active:
+            self.crt_off.update(dt)
         if self._dirty_at is not None and self.t - self._dirty_at > 2.0:
             self.save_state()
         if self.t >= self._next_mon_check:
@@ -1379,14 +1408,15 @@ class App:
             self._draw_hidden(panel, vx, vy, S)
         if self.display_on or self.page.force_on:
             alert = None if self.mirroring else self._alert_color()
-            if not self.crt.active:
+            crt = self.crt if self.crt.active else self.crt_off if self.crt_off.active else None
+            if crt is None:
                 panel.blit(self._mirror_page(S) if self.mirroring else self._draw_page(S, alert), (vx, vy))
             else:
                 area = pygame.Rect(vx, vy, S, S)
                 page = None
-                if self.crt.shows_page:
+                if crt.shows_page:
                     page = self._mirror_page(S) if self.mirroring else self._draw_page(S)
-                self.crt.draw(panel, area, page, self.paint.color("fg"), self.intensity())
+                crt.draw(panel, area, page, self.paint.color("fg"), self.intensity())
                 if alert:
                     self._draw_alert_on_top(panel.subsurface(area), alert)
         if panel is not self.screen:
@@ -1414,11 +1444,15 @@ class App:
         self.paint.scale = S / BASE
         self._mix_white()
         self.soft_areas.clear()
+        self.fx_boxes.clear()
         if self.t < self.signal_lost_until:
-            self._draw_signal_lost(sym, S)
+            self._draw_static(sym, S)
+        elif self.fx.static and self.fx.showing:
+            self._draw_static(sym, S, "SIGNAL LOST", "NO LIFE SIGNS")      # you've died
         else:
             self.page.draw(sym)
             self._draw_frame(sym, S)
+            self.fx.draw_over(sym, S)
         if alert:
             self._draw_alert_frame(sym, S, alert)
         apply_glow(sym, self.glow)
@@ -1427,9 +1461,28 @@ class App:
         for rect, level in self.soft_areas:
             m = round(255 * level)
             sym.fill((m, m, m), rect, special_flags=pygame.BLEND_MULT)
+        self._dim_fx(sym, S, alert)
         self._draw_popup(sym, S)
         self._dim_to_brightness(sym)
         return sym
+
+    def _dim_fx(self, sym, S, alert):
+        """Dim the labels an effect has chosen, after the glow, so they really look dimmer. Where two overlap, the
+        later one counts, so nothing is dimmed twice. Never the alert frame."""
+        if not self.fx_boxes:
+            return
+        if self._fx_mask is None or self._fx_mask.get_size() != (S, S):
+            self._fx_mask = pygame.Surface((S, S), 0, 32)
+        mask = self._fx_mask
+        mask.fill((255, 255, 255))
+        inside = pygame.Rect(0, 0, S, S)
+        if alert:
+            edge = round(FRAME_PX * S / BASE)
+            inside.inflate_ip(-2 * edge, -2 * edge)
+        for rect, level in self.fx_boxes:
+            m = round(255 * level)
+            mask.fill((m, m, m), rect.clip(inside))
+        sym.blit(mask, (0, 0), special_flags=pygame.BLEND_MULT)
 
     def _dim_to_brightness(self, surf):
         f = self.intensity()
@@ -1500,6 +1553,7 @@ class App:
                 flash = flash_state[0] == n and self.t - flash_state[1] < 0.15
                 if boxed == flash:
                     color = thin            # just the text, no box
+                k = self.fx.label_k(f"i{n}" if black else n, y / S)
                 if bent:
                     styles.draw_bent_arrow(p, sym, text, ex, ey, side, inset, color, tick, boxed != flash)
                 elif look == "hollow_arrows":
@@ -1508,6 +1562,12 @@ class App:
                     p.symbol(sym, text, (x, y), color=color, anchor=anchor, inverse=boxed != flash, style=look)
                 else:
                     p.text(sym, text, (x, y), size=fs, color=color, anchor=anchor, inverse=boxed != flash)
+                if k > 0:      # dimmed while the game isn't in front, or coming in with the data link: the label and its mark
+                    w, h = p.measure(text, fs) if look is None and not bent else (p.px(44), p.px(44))
+                    box = pygame.Rect(0, 0, w, h)
+                    setattr(box, anchor, (round(x), round(y)))
+                    box.union_ip(pygame.Rect(round(ex) - p.px(14), round(ey) - p.px(16), p.px(28), p.px(32)))
+                    self.fx_boxes.append((box.inflate(p.px(16), p.px(12)), fx_level(k)))
                 if where is osb_anchor and n == 10:
                     osb10 = x + p.measure(text, fs)[0] / 2 + p.px(6)
 
@@ -1546,7 +1606,8 @@ class App:
         menu = self.page.menu
         if menu is None and not self.popup_showing:
             return
-        if self.t < self.signal_lost_until or (menu is None and getattr(self.page, "warning_up", False)):
+        if self.t < self.signal_lost_until or (self.fx.static and self.fx.showing) or \
+                (menu is None and getattr(self.page, "warning_up", False)):
             return                 # nothing covers SIGNAL LOST or the big EJECT warning
         p, area = self.paint, self.popup_rect(S)
         panel = pygame.Surface(area.size, 0, 32)
@@ -1562,6 +1623,8 @@ class App:
             while size > 16 and (p.measure(text, size)[0] > inside.w or p.measure(text, size)[1] > inside.h):
                 size -= 1
             p.text(panel, text, (inside.centerx, inside.centery - p.cap_shift(p.px(size))), size=size)
+        elif kind == "link":
+            self._draw_link(panel, inside, *text)
         else:
             if kind == "brt":
                 label, level = "BRT", self.brt
@@ -1582,6 +1645,24 @@ class App:
                 p.rect(panel, fill, w=0)
         apply_glow(panel, self.glow)
         sym.blit(panel, area)
+
+    def _draw_link(self, panel, inside, title, ship, at):
+        """You've sat down: DATA LINK (and your seat) over the ship's name, which types itself out."""
+        p = self.paint
+        small, size = 18, 32
+        while size > 16 and p.measure(ship, size)[0] > inside.w:
+            size -= 1
+        p.text(panel, title, (inside.centerx, inside.top + p.px(7) - p.cap_shift(p.px(small))), size=small, color="dim")
+        typed = min(1.0, (self.t - at) / LINK_TYPE_S)
+        shown = ship[:math.ceil(len(ship) * typed)]
+        left = inside.centerx - p.measure(ship, size)[0] / 2       # where the whole name starts, so it doesn't move
+        y = inside.bottom - p.px(15) - p.cap_shift(p.px(size))
+        if shown:
+            p.text(panel, shown, (left, y), size=size, anchor="midleft")
+        if typed < 1:
+            w, h = p.px(size * 0.5), p.px(size * 0.62)
+            x = left + (p.measure(shown, size)[0] if shown else 0) + p.px(3)
+            pygame.draw.rect(panel, p.color("fg"), (round(x), round(inside.bottom - p.px(15) - h / 2), w, h))
 
     def _draw_menu(self, panel, inside, title, options, selected, left):
         """A row of choices on the popup panel, the selected one filled in, over a bar that runs down to
@@ -1631,7 +1712,7 @@ class App:
         """Colour of the alert frame right now, or None when there's no alert.
         HIT: red, flickering fast. Missile: orange, pulsing slowly. Just the edge of the
         screen, no flash of the whole display. None during SIGNAL LOST: you've ejected, so they're not yours any more."""
-        if self.t < self.signal_lost_until:
+        if self.t < self.signal_lost_until or self.fx.alerts_hidden:
             return None
         if self.t < self.hit_until:
             # black between flashes, so the button ticks underneath don't blink as well

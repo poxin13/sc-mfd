@@ -713,6 +713,11 @@ class ShipPage(Page):
         tgt = self.target
         return not tgt or keys.foreground_exe() == tgt.lower()
 
+    @property
+    def paused(self):
+        """The game isn't the window in front, so the buttons don't send anything: their labels and lights dim."""
+        return bool(self.target) and not self.fg_ok
+
     def _needs_ship(self, n):
         """True for a ship button while the game says you're on foot or in EVA. It's only dimmed:
         its key is still sent."""

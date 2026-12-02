@@ -102,6 +102,13 @@ DEFAULTS = {
         # after EJECT is sent, the screen shows SIGNAL LOST for a moment, as if the ship's feed had cut out
         "signal_lost": True,
     },
+    "effects": {
+        # Short effects, each one on or off. dim: the button labels and lights dim while the game isn't the window in
+        # front. link: DATA LINK and the ship's name when you sit down, and a flicker when you get up. ship_power:
+        # the picture collapses like an old CRT when the ship's power goes off, and warms up when it comes on.
+        # death: static when you die, then dim until you respawn.
+        "dim": True, "link": True, "ship_power": True, "death": True,
+    },
     "sounds": {
         # a short sound when you press a button around the screen: "off", or one of the styles in sounds.py
         "style": "tick",
