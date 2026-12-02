@@ -47,6 +47,7 @@ KEYS = types.SimpleNamespace(send=lambda k: None, hold=lambda *a, **k: None, rel
 saved = []
 app_mod.save_config = lambda cfg: saved.append(dict(cfg["alert_lights"]))
 app_mod.save_state = pages.save_config = lambda *a: None
+app_mod.checks.telemetry_enabled = lambda: None          # (it never looks at Windows' settings)
 pages.keys.foreground_exe = lambda: "starcitizen.exe"
 app = app_mod.App(ARGS, cfg=copy.deepcopy(CFG), keys=KEYS)
 app.start()
@@ -121,8 +122,8 @@ app.misl_ignored = False
 print("off: the lights never flash")
 
 # ================================================================ choosing a brightness shows it
-assert [i.text for i in {i.text: i for i in app.tray_menu()}["Flash button lights on HIT and missile"].items] == \
-    ["Off", "Flash at 25%", "Flash at 50%", "Flash at 75%", "Flash at 100%", "", "Test HIT", "Test missile (MISL CLR stops it)"]
+assert app.settings_state()["flash_choices"] == [0, 25, 50, 75, 100] and app.settings_state()["flash"] == 0
+assert not any("flash" in i.text.lower() for i in app.tray_menu()), "it's in the editor's Settings tab, not the tray"
 commands.append("flash:100")
 frames = run(0.1)
 assert app.alert_flash == 100 and saved[-1] == {"flash": 100}
@@ -203,10 +204,8 @@ for value, want in ((50, 50), (30, 0), ("100", 0), (True, 0), (None, 0), (-1, 0)
     assert app_mod.App(ARGS, cfg=cfg, keys=KEYS).alert_flash == want, value
 print("DAY and NGT, TEST's alerts, the MFD being off, and odd settings all work")
 
-# ================================================================ Test HIT and Test missile in the tray menu
-items = {i.text: i for i in {i.text: i for i in app.tray_menu()}["Flash button lights on HIT and missile"].items}
-assert items["Test HIT"].command == "alert-test:hit" and items["Test missile (MISL CLR stops it)"].command == "alert-test:missile"
-assert items["Test HIT"].enabled and items["Test missile (MISL CLR stops it)"].enabled
+# ================================================================ Test HIT and Test missile (the Settings tab)
+assert app.settings_state()["flash"] == 0
 for flash in (0, 50):
     commands.append(f"flash:{flash}")
     run(5.0)
@@ -251,16 +250,20 @@ print("Test HIT and Test missile: the whole alert, with your settings, and they 
 
 # ================================================================ the screen backlight as a percentage
 app.backlight = 5
-sub = {i.text: i for i in app.tray_menu()}["Screen backlight"].items
-assert [i.text for i in sub] == ["11%", "22%", "33%", "44%", "56%", "67%", "78%", "89%", "100%"], [i.text for i in sub]
-assert [i.command for i in sub] == [f"backlight:{n}" for n in range(1, 10)] and [i.checked for i in sub].index(True) == 4
+tab = app.settings_state()
+assert [t for _, t in tab["backlight_levels"]] == ["11%", "22%", "33%", "44%", "56%", "67%", "78%", "89%", "100%"], tab
+assert [v for v, _ in tab["backlight_levels"]] == list(range(1, 10)) and tab["backlight"] == 5, "still the screen's own levels"
 commands.append("backlight:9")
 run(0.1)
 assert app.backlight == 9 and screen[-1] == (True, 9)
+for junk in ("backlight:0", "backlight:10", "backlight:x", "backlight:", "backlight:-1"):
+    commands.append(junk)
+    run(0.1)
+assert app.backlight == 9 and app.running, "only the screen's own levels"
 app.mfd_screen.backlight_max, app.backlight = 100, 37
-sub = {i.text: i for i in app.tray_menu()}["Screen backlight"].items
-assert [i.text for i in sub] == ["10%", "20%", "30%", "37%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"], [i.text for i in sub]
+tab = app.settings_state()
+assert [t for _, t in tab["backlight_levels"]] == ["10%", "20%", "30%", "37%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"], tab
 app.mfd_screen.backlight_max = 0
-assert not {i.text: i for i in app.tray_menu()}["Screen backlight"].enabled, "until the screen has answered"
+assert app.settings_state()["backlight_levels"] == [], "until the screen has answered"
 print("screen backlight: each of the screen's levels as a percentage, up to 100%")
 print("ALL OK")

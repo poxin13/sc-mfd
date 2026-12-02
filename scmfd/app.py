@@ -16,7 +16,7 @@ os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
 
 import pygame  # noqa: E402
 
-from . import __version__, panel as panels, startup, styles, winmon  # noqa: E402
+from . import __version__, checks, panel as panels, startup, styles, winmon  # noqa: E402
 from .config import DATA, ROOT, load_config, load_state, save_config, save_state  # noqa: E402
 from .crt import CrtStartup  # noqa: E402
 from .hw import InputManager, vidpid  # noqa: E402
@@ -25,7 +25,7 @@ from .hangar import HangarStatus  # noqa: E402
 from .gamelog import GameLog  # noqa: E402
 from .lights import Lights, percent_to_level  # noqa: E402
 from .book import Book, panel_popup  # noqa: E402
-from .mirror import Mirror  # noqa: E402
+from .mirror import Mirror, usable as editor_may_ask  # noqa: E402
 from .pages import MISL_CLEAR_INNER, CalPage, HSIPage, MenuPage, ShipPage, SysPage, TestPage, norm_label  # noqa: E402
 from .power import GameWatch, PowerRules, reached_menu  # noqa: E402
 from .render import (BASE, BLACK_MARK_PX, EDGE_LINE_PX, MARK_PX, Painter, apply_glow, inner_anchor, inner_edge_point, osb_anchor,  # noqa: E402
@@ -62,6 +62,7 @@ FADE_STEPS_HZ = 20                    # the missile fade changes the lights at m
 REFUEL_NEWS_S = 60                    # REFUEL COMPLETE only for one this recent, not old ones already in Game.log
 SOUND_DEMO = (("press", 0.0), ("armed", 0.7), ("confirm", 1.5), ("refused", 2.3))      # Play them all
 FLASH_PREVIEW_S = (1.5, 2.5)          # choosing a brightness shows it: HIT's blink, then the missile fade
+SETTINGS_EVERY_S, SETTINGS_RESEND_S = 0.5, 5.0     # the editor's Settings tab: how often to check, and to tell it anyway
 # Alert frames around the edge of every page
 # frame, from the screen edge inward: (offset, thickness, brightness) at 768 px. A solid band, then
 # gap/line/gap/line on black, each line dimmer: a retro stepped fade, 20 px in total.
@@ -85,6 +86,16 @@ def _whole(value, default, lowest, highest):
         return max(lowest, min(highest, int(value)))
     except (TypeError, ValueError):
         return default
+
+
+def _number(text, lowest, highest):
+    """A whole number from a command, such as the 5 in "wake:5", or None if it isn't one within its limits."""
+    return int(text) if isinstance(text, str) and text.isdigit() and len(text) <= 6 and lowest <= int(text) <= highest else None
+
+
+def _on_off(value, now):
+    """On or off, from a command: "on", "off", or nothing after the : to switch it over. Anything else leaves it."""
+    return {"": not now, "on": True, "off": False}.get(value, now)
 
 
 def _seconds(value, default, highest):
@@ -169,6 +180,10 @@ class App:
         self._light_repeat = None        # [action, step, when to step again] while DAY / NGT is held
         self._mon_missing = False
         self._starts_with_windows = False
+        self._settings_sent, self._settings_found, self._settings_at, self._settings_sent_at = None, 0, -99.0, -99.0
+        self._gamelog_problem = ""       # why the Game.log chosen in the editor couldn't be used
+        self._telemetry = (None, "")     # (switched on in Windows?, what happened when you switched it on)
+        self._telemetry_at = -99.0
         self._next_tray = 0.0
         self.crt = CrtStartup()          # startup animation
         self._mfd_was_on = None          # None = the app has only just started
@@ -447,6 +462,7 @@ class App:
             self.on_tray(command)
             self._next_tray = 0.0
         self._update_mirror()
+        self._update_settings()
         was_on, game_was_running = self.power.on, self.power.game
         self.power.update(self.clock(), self._game_ready())
         if self.power.on != was_on:
@@ -692,59 +708,110 @@ class App:
         return not (act or "").startswith("profile_") and act != "power_off"
 
     def tray_menu(self):
-        def choices(command, values, current, text):
-            return tuple(Item(text(v), f"{command}:{v}", checked=v == current)
-                         for v in sorted(set(values) | ({current} - {None})))
-
-        def minutes(n):
-            return f"{n} minute{'' if n == 1 else 's'}"
-
-        rules, screen = self.power, self.mfd_screen
-        backlight = screen.backlight if self.backlight is None else self.backlight
-        top = screen.backlight_max or 0
-        # each of the screen's own levels, as a percentage (with lots of levels, about every 10%)
-        steps = range(1, top + 1) if top <= 12 else sorted({max(1, round(top * p / 100)) for p in range(10, 101, 10)})
-        levels = choices("backlight", steps, backlight, lambda v: f"{round(v * 100 / top)}%") if top else ()
+        """Things to do now. Settings are in the editor's Settings tab."""
         return (
             Item(self._status(), enabled=False),
             SEPARATOR,
-            Item("Open the panel editor", "editor"),
+            Item("Open the editor (panels and settings)", "editor"),
             SEPARATOR,
-            Item(f"Turn screen and button lights {'off' if rules.on else 'on'}", "toggle", default=True),
-            Item("Automatic (follow Star Citizen)", "auto", checked=rules.auto),
+            Item(f"Turn screen and button lights {'off' if self.power.on else 'on'}", "toggle", default=True),
             SEPARATOR,
-            Item("Screen backlight", enabled=bool(levels), items=levels),
-            Item("Flash button lights on HIT and missile", items=(
-                Item("Off", "flash:0", checked=not self.alert_flash),
-                *(Item(f"Flash at {v}%", f"flash:{v}", checked=v == self.alert_flash) for v in FLASH_CHOICES),
-                SEPARATOR,
-                # what a real alert looks like with these settings: the border, and the lights if they flash
-                Item("Test HIT", "alert-test:hit"),
-                Item("Test missile (MISL CLR stops it)", "alert-test:missile"))),
-            Item("Button lights", items=choices("lights", LIGHT_CHOICES, self.lights,
-                                                lambda v: f"{v}%" if v else "Off")),
-            Item("Startup animation", items=(
-                Item("Play at turn-on and when Star Citizen starts", "animation",
-                     checked=bool(self.cfg["startup_animation"].get("enabled", True))),
-                Item("Play it now", "play-animation"))),
-            Item("Button sounds", items=(
-                *(Item(name, f"sound:{style}", checked=style == self.sounds.style) for style, name in SOUND_STYLES.items()),
-                SEPARATOR,
-                *(Item(f"Volume {v}%", f"sound-volume:{v}", checked=v == self.sounds.volume, enabled=self.sounds.style != "off")
-                  for v in SOUND_VOLUMES),
-                SEPARATOR,
-                Item("Play them all (press, waiting, confirm, nothing sent)", "sound-demo", enabled=self.sounds.style != "off"),
-                *((SEPARATOR, Item("No sound: check the PC's sound device", enabled=False)) if self.sounds.problem else ()))),
-            SEPARATOR,
-            Item("After Star Citizen closes, turn off in", enabled=rules.auto,
-                 items=choices("off_after", OFF_AFTER_CHOICES, rules.off_after_min, minutes)),
-            Item("After a button press, stay on for", enabled=rules.auto,
-                 items=choices("wake", WAKE_CHOICES, rules.wake_min, minutes)),
-            SEPARATOR,
-            Item("Start with Windows", "startup", checked=self._starts_with_windows),
             Item("Restart the MFD app", "restart"),
             Item("Exit", "exit"),
         )
+
+    def _backlight_steps(self):
+        """[(level, "44%"), ...]: each of the screen's own levels as a percentage (with lots of them, about every 10%),
+        and the one it's on. Empty until the screen has answered."""
+        screen = self.mfd_screen
+        top = (screen.backlight_max or 0) if screen is not None else 0
+        if not top:
+            return []
+        steps = set(range(1, top + 1)) if top <= 12 else {max(1, round(top * p / 100)) for p in range(10, 101, 10)}
+        now = screen.backlight if self.backlight is None else self.backlight
+        steps |= {now} if isinstance(now, int) and 1 <= now <= top else set()
+        return [(v, f"{round(v * 100 / top)}%") for v in sorted(steps)]
+
+    def settings_state(self):
+        """What the editor's Settings tab shows: your settings, and what can be checked about your setup."""
+        rules, screen, tlm, gl = self.power, self.mfd_screen, self.game_tlm, self.gamelog
+        if self.clock() - self._telemetry_at > SETTINGS_RESEND_S:
+            self._telemetry_at = self.clock()
+            self._telemetry = (checks.telemetry_enabled(), self._telemetry[1])
+        return {
+            "auto": rules.auto, "off_after": rules.off_after_min, "wake": rules.wake_min,
+            "off_after_choices": sorted({*OFF_AFTER_CHOICES, rules.off_after_min}),
+            "wake_choices": sorted({*WAKE_CHOICES, rules.wake_min}),
+            "backlight": (screen.backlight if self.backlight is None else self.backlight) if screen is not None else None,
+            "backlight_levels": [list(level) for level in self._backlight_steps()],
+            "lights": self.lights, "lights_choices": sorted({*LIGHT_CHOICES, self.lights}),
+            "flash": self.alert_flash, "flash_choices": [0, *FLASH_CHOICES],
+            "animation": bool(self.cfg["startup_animation"].get("enabled", True)),
+            "sound": self.sounds.style, "sounds": [list(x) for x in SOUND_STYLES.items()], "volume": self.sounds.volume,
+            "volumes": list(SOUND_VOLUMES), "sound_problem": bool(self.sounds.problem),
+            "startup": bool(self._starts_with_windows),
+            "gamelog": {"chosen": str(self.cfg["gamelog"].get("path") or ""), "reading": (gl.path or "") if gl else "",
+                        "problem": self._gamelog_problem},
+            "telemetry": {"windows": self._telemetry[0], "note": self._telemetry[1], "live": bool(self.tel.live),
+                          "status": tlm.status if tlm is not None else "OFF"},
+            "mfd": {"controls": self.hw.mfd is not None, "screen": self.mon is not None and not self._mon_missing,
+                    "mapped": bool(self.cfg["controls"].get("mapped")),
+                    "calibrated": isinstance(self.cfg["display"].get("viewport"), list)},
+        }
+
+    def _update_settings(self):
+        """The editor's Settings tab: use what's been chosen there, and tell it how things are now."""
+        mirror = self.mirror
+        if mirror is None:
+            return
+        for command in mirror.commands():
+            if not editor_may_ask(command):
+                log.warning("the editor asked for something the Settings tab can't change")
+                continue
+            try:
+                self.on_tray(command)
+            except Exception:
+                log.exception("a setting from the editor couldn't be used")
+            self._next_tray = 0.0
+        now = self.clock()
+        if not mirror.connected or now - self._settings_at < SETTINGS_EVERY_S:
+            return
+        self._settings_at = now
+        state = self.settings_state()
+        if state != self._settings_sent or mirror.found != self._settings_found or now - self._settings_sent_at >= SETTINGS_RESEND_S:
+            mirror.settings(state)
+            self._settings_sent, self._settings_found, self._settings_sent_at = state, mirror.found, now
+
+    def _use_gamelog(self, path):
+        """Read Game.log from this file, or from a folder with Game.log in it ("" = find it by itself)."""
+        path = path.strip().strip('"').strip()
+        if path:
+            p = Path(path)
+            try:
+                if p.is_dir() and (p / "Game.log").is_file():
+                    p = p / "Game.log"
+                usable = p.is_absolute() and p.suffix.lower() == ".log" and p.is_file()
+            except OSError:
+                usable = False
+            if not usable:
+                self._gamelog_problem = "That isn't a log file that's there. It's usually Game.log, in the game's LIVE folder."
+                return
+            path = str(p)
+        self._gamelog_problem = ""
+        self.cfg["gamelog"].update(path=path, enabled=True)
+        save_config(self.cfg)
+        if self.gamelog is None:
+            self.gamelog = GameLog(path)
+            self.gamelog.start()
+        else:
+            self.gamelog.use(path)
+        log.info("Game.log: %s", "chosen in the editor" if path else "found by itself")
+
+    def _switch_telemetry_on(self):
+        done = checks.turn_on_telemetry()
+        self._telemetry = (checks.telemetry_enabled(), "Switched on. Restart the RSI Launcher, then the game." if done
+                           else "Windows didn't allow it. Details are in my-setup\\scmfd.log.")
+        self._telemetry_at = self.clock()
 
     def on_tray(self, command):
         name, _, value = command.partition(":")
@@ -755,18 +822,18 @@ class App:
             self._stop_mirror()
             self.power.toggle(now)
         elif name == "auto":
-            self.power.set_auto(not self.power.auto, now)
+            self.power.set_auto(_on_off(value, self.power.auto), now)
             self._save_power()
-        elif name == "off_after":
+        elif name == "off_after" and _number(value, 1, 1440) is not None:
             self.power.set_times(now, off_after_min=int(value))
             self._save_power()
-        elif name == "wake":
+        elif name == "wake" and _number(value, 1, 1440) is not None:
             self.power.set_times(now, wake_min=int(value))
             self._save_power()
-        elif name == "backlight":
+        elif name == "backlight" and _number(value, 1, 100000) in {v for v, _ in self._backlight_steps()}:
             self.backlight = int(value)
             self.mark_dirty()
-        elif name == "lights":
+        elif name == "lights" and _number(value, 0, 100) is not None:
             self.lights = int(value)
             self.mark_dirty()
         elif name == "flash":
@@ -783,7 +850,7 @@ class App:
             self.preview_alert(value)
         elif name == "animation":
             settings = self.cfg["startup_animation"]
-            settings["enabled"] = not settings.get("enabled", True)
+            settings["enabled"] = _on_off(value, bool(settings.get("enabled", True)))
             save_config(self.cfg)
         elif name == "play-animation":
             if not self.power.on and not self.power.button(now):
@@ -799,8 +866,13 @@ class App:
             self.cfg["sounds"].update(style=self.sounds.style, volume=self.sounds.volume)
             save_config(self.cfg)
             self.sounds.play("press")          # so you can hear it
-        elif name == "startup":
-            threading.Thread(target=self._toggle_startup, name="startup", daemon=True).start()
+        elif name == "startup" and value in ("", "on", "off"):
+            want = {"on": True, "off": False}.get(value)
+            threading.Thread(target=self._toggle_startup, args=(want,), name="startup", daemon=True).start()
+        elif name == "gamelog":
+            self._use_gamelog(value)
+        elif name == "telemetry-on":
+            threading.Thread(target=self._switch_telemetry_on, name="telemetry", daemon=True).start()
         elif name == "restart":
             subprocess.Popen(["cmd", "/c", str(ROOT / "run.bat")], cwd=str(ROOT),
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -835,8 +907,11 @@ class App:
     def _check_startup(self):
         self._starts_with_windows = startup.is_on()      # asks Windows, which can be slow at sign-in
 
-    def _toggle_startup(self):
-        (startup.turn_off if startup.is_on() else startup.turn_on)()
+    def _toggle_startup(self, want=None):
+        """Switch Start with Windows over, or to want (True or False)."""
+        on = startup.is_on()
+        if want is None or want != on:
+            (startup.turn_off if on else startup.turn_on)()
         self._check_startup()
 
     def set_profile(self, n, quiet=False):

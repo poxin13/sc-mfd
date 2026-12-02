@@ -130,9 +130,22 @@ The MFD shows exactly what the preview shows, including GEAR and VTOL moving. It
 When you **save**, the MFD uses your new version straight away, even in game. Changes to other panels never interrupt
 the one that's showing. If a panel can't be read, the MFD keeps the version it has.
 
-## Sounds, alert lights and messages
+## Settings
 
-The first three are in the tray menu.
+The **Settings** tab has the MFD app's own settings: the screen backlight, button lights and flashing them on HIT and
+missile, turning on and off with Star Citizen, Start with Windows, the startup animation and button sounds. They aren't
+part of a panel, so they're used and saved straight away. They need the MFD app to be running, because it checks and
+saves them itself. The tray menu only has what you'd do now: open the editor, turn the screen and lights on or off,
+restart and exit.
+
+**Setup**, in the same tab, says what's working: where Game.log is (you can choose it, or a folder with it in), whether
+the game's telemetry is switched on in Windows and sending ship data, and whether the MFD's buttons and screen are
+connected, mapped and calibrated. **Switch it on** sets `GRPC_CLIENT_SERVER_ENABLED=true` for your Windows account;
+restart the RSI Launcher and the game afterwards.
+
+### Sounds, alert lights and messages
+
+The first three are in the Settings tab.
 
 - **Button sounds:** off (unless you choose one), or one of five short, military-style sounds, and its volume. Each
   press of a button around the screen makes one sound. Two rising means it's waiting for a second press (EJECT, turning
@@ -151,7 +164,7 @@ The first three are in the tray menu.
 
 ## The MFD app
 
-It runs in the tray, and its menu has **Open the panel editor**.
+It runs in the tray, and its menu has **Open the editor (panels and settings)**.
 
 - **Start with Windows** starts it in the tray when you sign in, with a Task Scheduler task. There's only ever one, so
   turning it on replaces one that starts another copy of the MFD app.
@@ -228,6 +241,7 @@ tests/          run each with python
   test_mirror.py    Show on MFD, saved panels, the tray menu, and running one app at a time
   test_start.py     starts the whole app, and uses Show on MFD with the real editor
   test_startup_task.py    Start with Windows, with a stand-in for Task Scheduler
+  test_settings.py  the MFD app's side of the Settings tab, and its setup checks
   test_update.py    a newer editor replacing an older one
   check_my_panel.py    compares a panel that's been through the editor with an earlier record, then again with a
                        library, after showing other panels

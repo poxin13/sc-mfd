@@ -283,28 +283,27 @@ app.sounds = ButtonSounds("off", 50, mixer=quiet)
 heard(act[gear], act[eject], "osb18", "osb18")
 assert quiet.inits == 0 and not quiet.played, "off: the sound device isn't even opened"
 assert ButtonSounds("nope", 7).style == "off" and ButtonSounds("tick", 7).volume == 50 and ButtonSounds("tick", True).volume == 50
-app.mfd_screen = types.SimpleNamespace(backlight=4, backlight_max=9)      # (only for the tray menu)
-menu_items = {i.text: i for i in app.tray_menu()}
-sub = {i.text: i for i in menu_items["Button sounds"].items}
-assert list(sub)[:6] == list(snd.STYLES.values()) and sub["Off"].checked and not sub["Volume 50%"].enabled
+app.mfd_screen = types.SimpleNamespace(backlight=4, backlight_max=9)      # (only for the Settings tab)
+app_mod.checks.telemetry_enabled = lambda: None                          # (it never looks at Windows' settings)
+assert not any("sound" in i.text.lower() for i in app.tray_menu()), "it's in the editor's Settings tab, not the tray"
+tab = app.settings_state()
+assert tab["sounds"] == [list(x) for x in snd.STYLES.items()] and tab["sound"] == "off" and tab["volumes"] == [25, 50, 75, 100]
 saved.clear()
 for style in [s for s in snd.STYLES if s != "off"] + ["off"]:
     quiet.played.clear()
     app.on_tray(f"sound:{style}")
     assert app.sounds.style == style and saved[-1] == {"style": style, "volume": 50}
     assert quiet.played == ([] if style == "off" else [snd.pcm(style, "press", 50)]), "you hear the one you chose"
-    assert {i.text: i for i in {i.text: i for i in app.tray_menu()}["Button sounds"].items}[snd.STYLES[style]].checked
+    assert app.settings_state()["sound"] == style
 app.on_tray("sound:chirp")
 for volume in (25, 100, 75):
     app.on_tray(f"sound-volume:{volume}")
     assert app.sounds.volume == volume and saved[-1] == {"style": "chirp", "volume": volume}
+    assert app.settings_state()["volume"] == volume
     assert quiet.played[-1] == snd.pcm("chirp", "press", volume)
 for junk in ("sound:", "sound:../x", "sound-volume:x", "sound-volume:", "sound-volume:30"):
     app.on_tray(junk)
 assert (app.sounds.style, app.sounds.volume) == ("chirp", 75) and app.running, "odd ones are ignored, and never stop the app"
-demo_text = "Play them all (press, waiting, confirm, nothing sent)"
-item = {i.text: i for i in {i.text: i for i in app.tray_menu()}["Button sounds"].items}[demo_text]
-assert item.enabled and item.command == "sound-demo"
 quiet.played.clear()
 app.on_tray("sound-demo")
 heard_at = []
@@ -316,9 +315,12 @@ assert [k for _, k in heard_at] == ["press", "armed", "confirm", "refused"], hea
 gaps = [b[0] - a[0] for a, b in zip(heard_at, heard_at[1:])]
 assert all(0.5 < g < 1.0 for g in gaps), ("one after another, with a gap between", gaps)
 app.on_tray("sound:off")
-assert not {i.text: i for i in {i.text: i for i in app.tray_menu()}["Button sounds"].items}[demo_text].enabled, "nothing to play when off"
+quiet.played.clear()
+app.on_tray("sound-demo")
+step(3.0)
+assert not quiet.played and app.settings_state()["sound"] == "off", "nothing to play when off"
 app.on_tray("sound:chirp")
-print("off: nothing is opened or played. The tray menu chooses a style and volume, plays it, and saves it. Play them all plays the four")
+print("off: nothing is opened or played. The Settings tab chooses a style and volume, plays it, and saves it. Play them all plays the four")
 
 # ================================================================ a sound device that doesn't work
 broken = FakeMixer(fail=RuntimeError("no audio device"))
@@ -328,7 +330,7 @@ app.keys.log.clear()
 assert heard(act[gear]) == [] and app.keys.log == ["send"] and broken.inits == 1, "the button still works"
 heard(act[gear], act[gear])
 assert broken.inits == 1, "and it isn't tried on every press"
-assert "No sound: check the PC's sound device" in [i.text for i in {i.text: i for i in app.tray_menu()}["Button sounds"].items]
+assert app.settings_state()["sound_problem"] is True, "the Settings tab says so"
 broken.fail = None
 app.on_tray("sound:switch")
 assert broken.inits == 2 and kind_of(broken, broken.played[-1]) == ("switch", 50, "press"), "choosing again tries again"

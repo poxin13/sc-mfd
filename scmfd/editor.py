@@ -27,6 +27,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import config, keys, layout, panel as panels, styles
+from .mirror import MAX_COMMANDS, usable as app_may_use
 from .book import Book, panel_popup
 from .panel import PanelError
 from .preview import SITUATIONS, Preview
@@ -630,6 +631,7 @@ class Editor:
         self.size = session.preview.area().w
         self.show = False              # Show on MFD. This and the next three are only used with news locked
         self.mfd_at, self.mfd_blocked = -99.0, ""      # when the MFD app last asked, and why it can't show it
+        self.app_state, self.to_app = None, []          # the Settings tab: what the MFD app says, and what to send it
         self.page_at = time.monotonic()
         # kept in memory, so the page always matches this version, even if the files are updated
         self.files = {path: ((WEB / name).read_bytes(), kind) for path, (name, kind) in FILES.items()}
@@ -684,15 +686,49 @@ class Editor:
             self.mfd_at, self.mfd_blocked = time.monotonic(), blocked if blocked in MFD_BLOCKED else "setup" if blocked else ""
             if self.mfd_blocked and self.show:
                 self.set_show(False)
-            if not self.show and not self.news.wait_for(lambda: self.stopping or self.show, MFD_WAIT_S):
+            if not self.show and not self.news.wait_for(lambda: self.stopping or self.show or self.to_app, MFD_WAIT_S):
                 return None
+            if not self.show:
+                return None                     # (a setting to send)
         self.watch()
         with self.news:
-            self.news.wait_for(lambda: self.stopping or not self.show or (self.body and self.frame_no != have), MFD_WAIT_S)
+            self.news.wait_for(lambda: self.stopping or not self.show or (self.body and self.frame_no != have) or self.to_app,
+                               MFD_WAIT_S)
             self.mfd_at = time.monotonic()
             if self.stopping or not self.show or not self.body:
                 return None
             return self.frame_no, b"" if have == self.frame_no else self.body
+
+    # ---- the Settings tab: the MFD app's own settings ----------------------------------
+    def app(self):
+        """What the MFD app says its settings are. None while it isn't running, because then they can't be changed."""
+        with self.news:
+            mfd = self.mfd()
+            return {"mfd": mfd, "settings": None if mfd == "closed" else self.app_state}
+
+    def from_app(self, data):
+        with self.news:
+            self.app_state = data
+        return {}
+
+    def to_app_command(self, data):
+        """A setting chosen on the page, such as "flash:50", for the MFD app. It checks it again. False if it isn't
+        running."""
+        command = data.get("command")
+        if not app_may_use(command):
+            raise ValueError("That isn't a setting")
+        with self.news:
+            if self.mfd() == "closed":
+                return False
+            if len(self.to_app) < MAX_COMMANDS:
+                self.to_app.append(command)
+            self.news.notify_all()             # the MFD app gets it with its next picture, without waiting
+        return True
+
+    def take_commands(self):
+        with self.news:
+            out, self.to_app = self.to_app, []
+            return out
 
     def stop(self):
         self.stopping = True
@@ -903,11 +939,15 @@ class Handler(BaseHTTPRequestHandler):
             self._run(self.editor.session.pictures, query.get("kind", [""])[0])
         elif url.path == "/api/mfd/picture":
             new = self.editor.mfd_picture(query.get("blocked", [""])[0], number("have"))
+            commands = self.editor.take_commands()
+            extra = [("X-Commands", json.dumps(commands))] if commands else []
             if new is None:
-                self._send(200, b"", "application/octet-stream", [("X-Show", "0")])
+                self._send(200, b"", "application/octet-stream", [("X-Show", "0"), *extra])
             else:
                 self._send(200, new[1], "application/octet-stream",
-                           [("X-Show", "1"), ("X-Frame", str(new[0])), ("X-Size", str(self.editor.size))])
+                           [("X-Show", "1"), ("X-Frame", str(new[0])), ("X-Size", str(self.editor.size)), *extra])
+        elif url.path == "/api/app":
+            self._json(200, self.editor.app())
         elif url.path == "/api/ping":
             self._json(200, {"scmfd": True, "build": BUILD})
         elif url.path in self.editor.GET:
@@ -922,7 +962,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         name = self.editor.POST.get(path)
-        if name is None and path not in ("/api/mfd/show", "/api/stop", *self.editor.FROM_MFD):
+        if name is None and path not in ("/api/mfd/show", "/api/stop", "/api/app", "/api/mfd/settings", *self.editor.FROM_MFD):
             self._refuse(404, "Not found")
             return
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
@@ -944,6 +984,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/mfd/show":
             self._json(200, self.editor.set_show(data.get("on") is True))
+        elif path == "/api/mfd/settings":
+            self._json(200, self.editor.from_app(data))
+        elif path == "/api/app":
+            try:
+                sent = self.editor.to_app_command(data)
+            except ValueError:
+                self._json(422, {"error": "That isn't a setting the MFD app has."})
+                return
+            if sent:
+                self._json(200, {"sent": True})
+            else:
+                self._json(409, {"error": "The MFD app isn't running, so its settings can't be changed."})
         elif path in self.editor.FROM_MFD:
             if self.editor.mfd() == "showing":
                 self._run(getattr(self.editor.session, self.editor.FROM_MFD[path]), data)

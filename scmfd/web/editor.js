@@ -564,7 +564,7 @@ function draw() {
     node.tabIndex = open ? 0 : -1;
     if (open) pane.setAttribute("aria-labelledby", node.id);
   }
-  const parts = mode === "try" ? tryPane() : { panels: panelsPane, button: buttonPane, widgets: widgetsPane, style: stylePane, colors: colorsPane, groups: groupsPane }[tab]();
+  const parts = mode === "try" ? tryPane() : { panels: panelsPane, button: buttonPane, widgets: widgetsPane, style: stylePane, colors: colorsPane, groups: groupsPane, settings: settingsPane }[tab]();
   pane.replaceChildren(...parts.filter(Boolean));
   pane.dataset.shows = `${mode} ${tab} ${selected} ${id}`;
   pane.dataset.panel = id;
@@ -578,6 +578,7 @@ function draw() {
   shownSent = -1;
   if (mode === "try") showSent();
   showAround();
+  if (mode === "edit" && tab === "settings" && !appFollowing) followApp();
 }
 
 const problemLine = () => el("p", { className: "error", role: "alert", hidden: true, data: { name: "problem" } });
@@ -1718,6 +1719,124 @@ function groupsPane() {
   return [el("div", { className: "head" }, el("h2", {}, "Groups")), problemLine(),
     el("p", { className: "hint" }, "Groups show which buttons belong together, on the left and right sides. You can choose how they look in Style."),
     ...["L", "R"].map((side) => el("section", { className: "field" }, el("span", { className: "name" }, SIDES[side]), ...rows(side), add(side)))];
+}
+
+// ---- the MFD app's settings
+// They belong to the MFD app, not to a panel, so they're used and saved straight away. The app checks each one.
+let app = null;              // {mfd, settings} from the MFD app, through the editor
+let appShown = "";
+let appFollowing = false;
+let gamelogTyped = null;     // what you've typed for Game.log, so it isn't lost when the page is redrawn
+let gamelogAsked = null;     // Game.log as the MFD app had it when you chose one, until it answers
+const TELEMETRY = {
+  LIVE: ["good", "Ship data is arriving."],
+  "WAITING FOR GAME": ["", "Waiting for Star Citizen."],
+  "NO DATA - RECONNECTING": ["wait", "Connected, but there's no ship data yet. That's normal in the game's menus."],
+  "TELEMETRY OFF IN GAME": ["bad", "The game isn't sending it."],
+  "STREAM ENDED": ["wait", "The game stopped sending it."],
+  OFF: ["bad", "Switched off in the MFD app's settings file (telemetry, enabled)."],
+};
+
+async function followApp() {
+  appFollowing = true;
+  while (mode === "edit" && tab === "settings") {
+    try {
+      app = await get("/api/app");
+      const text = JSON.stringify(app);
+      if (text !== appShown && mode === "edit" && tab === "settings") {
+        appShown = text;
+        draw();
+      }
+    } catch (e) {
+      report(e);
+    }
+    await new Promise((done) => { setTimeout(done, 1000); });
+  }
+  appFollowing = false;
+}
+
+async function setApp(command) {
+  try {
+    await post("/api/app", { command });
+  } catch (e) {
+    report(e);
+  }
+}
+
+function settingsPane() {
+  const head = el("div", { className: "head" }, el("h2", {}, "Settings"));
+  const s = app?.settings;
+  if (!s) {
+    return [head, el("p", { className: "tip" }, app ? "The MFD app isn't running, so its settings can't be changed. Start it, and they appear here."
+      : "Asking the MFD app…")];
+  }
+  const choose = (name, options, value, command, disabled = false) => {
+    const node = select(options.map(([k, t]) => [String(k), t]), String(value), (v) => setApp(`${command}:${v}`), name);
+    node.disabled = disabled;
+    return node;
+  };
+  const onOff = (name, text, checked, command) => checkbox(name, text, checked, (on) => setApp(`${command}:${on ? "on" : "off"}`));
+  const minutes = (n) => `${n} minute${n === 1 ? "" : "s"}`;
+  const section = (title, ...children) => el("section", { className: "field" }, el("span", { className: "name" }, title), ...children);
+  const state = (kind, text) => el("p", { className: `state ${kind}` }, text);
+  const off = s.sound === "off";
+
+  if (gamelogAsked !== null && JSON.stringify(s.gamelog) !== gamelogAsked) {
+    if (!s.gamelog.problem) gamelogTyped = null;           // it's using it now; if not, what you typed stays to fix
+    gamelogAsked = null;
+  }
+  const typed = gamelogTyped ?? s.gamelog.chosen;
+  const path = el("input", { type: "text", value: typed, placeholder: "C:\\Program Files\\Roberts Space Industries\\StarCitizen\\LIVE\\Game.log",
+    spellcheck: false, data: { name: "gamelog" }, on: { input: (e) => { gamelogTyped = e.target.value; } } });
+  path.setAttribute("aria-label", "Game.log, or the folder it's in");
+  const telemetry = TELEMETRY[s.telemetry.status] || ["bad", `Problem: ${s.telemetry.status}`];
+  const yes = (ok, good, bad) => state(ok ? "good" : "bad", ok ? good : bad);
+
+  return [head, el("p", { className: "hint" }, "These belong to the MFD app, not to a panel, so they're used and saved straight away."),
+    section("Screen and button lights",
+      field("Screen backlight", choose("backlight", s.backlight_levels, s.backlight ?? "", "backlight", !s.backlight_levels.length),
+        s.backlight_levels.length ? "The screen's own brightness. The BRT knob only darkens the picture." : "The screen hasn't said what it can do yet."),
+      field("Button lights", choose("lights", s.lights_choices.map((v) => [v, v ? `${v}%` : "Off"]), s.lights, "lights"), "DAY and NGT change this too."),
+      field("Flash the button lights on HIT and missile", choose("flash", s.flash_choices.map((v) => [v, v ? `Flash at ${v}%` : "Off"]), s.flash, "flash"),
+        "HIT blinks with the screen's border, and a missile fades with it. The screen itself never flashes."),
+      el("div", { className: "buttons" }, button("Test HIT", () => setApp("alert-test:hit")), button("Test missile", () => setApp("alert-test:missile"))),
+      el("p", { className: "hint" }, "A test shows the whole alert on the MFD, and turns it on first. MISL CLR stops the missile test.")),
+    section("Turning on and off",
+      onOff("auto", "Follow Star Citizen: on at its menu, off after it closes", s.auto, "auto"),
+      field("After Star Citizen closes, turn off in", choose("off_after", s.off_after_choices.map((v) => [v, minutes(v)]), s.off_after, "off_after", !s.auto)),
+      field("After a button press, stay on for", choose("wake", s.wake_choices.map((v) => [v, minutes(v)]), s.wake, "wake", !s.auto)),
+      onOff("startup", "Start with Windows", s.startup, "startup")),
+    section("Startup animation",
+      onOff("animation", "Play it at turn-on and when Star Citizen starts", s.animation, "animation"),
+      el("div", { className: "buttons" }, button("Play it now", () => setApp("play-animation")))),
+    section("Button sounds",
+      field("Sound", choose("sound", s.sounds, s.sound, "sound"), "Each choice plays, so you can hear it. Only buttons make sounds, never alerts."),
+      field("Volume", choose("sound-volume", s.volumes.map((v) => [v, `${v}%`]), s.volume, "sound-volume", off)),
+      el("div", { className: "buttons" }, Object.assign(button("Play them all", () => setApp("sound-demo")), { disabled: off })),
+      el("p", { className: "hint" }, "Press, waiting for a second press, accepted, and nothing sent."),
+      s.sound_problem && el("p", { className: "error" }, "No sound: check the PC's sound device.")),
+    el("div", { className: "head" }, el("h2", {}, "Setup")),
+    section("Game.log",
+      s.gamelog.reading ? el("p", { className: "state good path" }, s.gamelog.reading)
+        : state("bad", "Not found yet. It's found by itself while Star Citizen runs, or choose it below."),
+      el("p", { className: "hint" }, `${s.gamelog.chosen ? "You chose this one. " : s.gamelog.reading ? "Found by itself. " : ""}Location, armistice, the exec hangar and REFUEL COMPLETE come from it.`),
+      path,
+      el("div", { className: "buttons" },
+        button("Use this file", () => { gamelogTyped = path.value; gamelogAsked = JSON.stringify(s.gamelog); setApp(`gamelog:${path.value}`); }),
+        s.gamelog.chosen ? button("Find it by itself", () => { gamelogTyped = null; setApp("gamelog:"); }) : null),
+      s.gamelog.problem && el("p", { className: "error", role: "alert" }, s.gamelog.problem)),
+    section("Telemetry",
+      s.telemetry.windows === true ? state("good", "Switched on in Windows.")
+        : s.telemetry.windows === false ? state("bad", "Switched off in Windows. Without it, there's no ship data: power, shields, fuel, gear and the rest.")
+          : state("", "Windows can't say whether it's switched on."),
+      s.telemetry.windows === false && el("div", { className: "buttons" }, button("Switch it on", () => setApp("telemetry-on"))),
+      s.telemetry.note && el("p", { className: "hint" }, s.telemetry.note),
+      state(telemetry[0], telemetry[1])),
+    section("MFD",
+      yes(s.mfd.controls, "Its buttons are connected.", "Its buttons aren't connected."),
+      yes(s.mfd.screen, "Its screen is connected.", "Its screen isn't connected."),
+      yes(s.mfd.mapped, "Its buttons are mapped.", "Its buttons need mapping: MENU, then MAP on the MFD."),
+      yes(s.mfd.calibrated, "Its screen is calibrated.", "Its screen needs calibrating: MENU, then CAL on the MFD."))];
 }
 
 // ---- trying the buttons

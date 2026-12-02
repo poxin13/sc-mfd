@@ -107,6 +107,13 @@ main {
 .on-mfd[aria-pressed="true"] { border-color: var(--good); }
 .on-mfd[aria-pressed="true"]::before { background: var(--good); box-shadow: 0 0 6px var(--good); }
 .safe { color: var(--quiet); font-size: 13px; text-align: center; }
+.state { margin: 0; }
+.state::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; background: #66727d; }
+.state.good::before { background: var(--good); }
+.state.bad::before { background: var(--bad); }
+.state.wait::before { background: var(--caution); }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.path { word-break: break-all; }
 
 .switch { display: flex; flex: none; padding: 3px; border-radius: 9px; background: var(--surface); border: 1px solid var(--line); }
 .switch button { min-height: 28px; border: 0; background: none; color: var(--quiet); border-radius: 6px; }

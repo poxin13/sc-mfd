@@ -4,7 +4,10 @@ The app only gets pictures from the editor, never a panel, so unsaved changes ca
 While the preview is on the MFD, the MFD's buttons are passed to the editor and the app sends nothing to the game.
 
 The app decides whether the preview can be shown. If the editor closes, stops answering or sends something that
-isn't a picture, the MFD goes straight back to its own page."""
+isn't a picture, the MFD goes straight back to its own page.
+
+The editor's Settings tab uses the same connection. The app sends what its settings are, and the editor sends the ones
+you choose, as the same commands the tray menu uses. The app checks each one again before using it."""
 import http.client
 import json
 import logging
@@ -20,6 +23,16 @@ log = logging.getLogger("scmfd.mirror")
 LOOK_S = 1.0           # how often to look for the editor
 ANSWER_S = 4.0         # the editor always answers sooner than this (it waits 1 s at most)
 MAX_SIZE = 2048        # largest picture to accept, in pixels
+# what the Settings tab can change: tray-menu commands, such as "flash:50" or "auto:off"
+COMMANDS = frozenset({"auto", "off_after", "wake", "backlight", "lights", "flash", "alert-test", "animation",
+                      "play-animation", "sound", "sound-volume", "sound-demo", "startup", "gamelog", "telemetry-on"})
+MAX_COMMANDS, MAX_COMMAND = 20, 600     # at once, and letters in each
+
+
+def usable(command):
+    """Is this something the Settings tab may ask for?"""
+    return isinstance(command, str) and len(command) <= MAX_COMMAND and command.isprintable() and \
+        command.partition(":")[0] in COMMANDS
 
 
 class Mirror:
@@ -34,6 +47,8 @@ class Mirror:
         self._stop = threading.Event()
         self._out = queue.Queue()
         self._address = None           # (port, key) of the editor that's answering
+        self._commands = queue.Queue()  # settings chosen in the editor
+        self.found = 0                 # goes up each time an editor is found, so the app tells it its settings
 
     # ---- used by the app's main thread ------------------------------------------
     def start(self):
@@ -60,6 +75,23 @@ class Mirror:
 
     def view(self, glow, brightness):
         self._out.put(("/api/view", {"glow": glow, "brightness": brightness}))
+
+    @property
+    def connected(self):
+        return self._address is not None
+
+    def commands(self):
+        """Settings chosen in the editor since last time, in order."""
+        out = []
+        while True:
+            try:
+                out.append(self._commands.get_nowait())
+            except queue.Empty:
+                return out
+
+    def settings(self, state):
+        """Tell the editor what the settings are now."""
+        self._out.put(("/api/mfd/settings", state))
 
     def stop_showing(self):
         """Turned off on the MFD itself."""
@@ -114,7 +146,9 @@ class Mirror:
                     raise ValueError("that isn't the editor")
                 if self._address is None:
                     self._address = address
+                    self.found += 1
                     log.info("found the editor")
+                self._take(reply.getheader("X-Commands"))
                 if show == "0":
                     reply.read(1024)
                     have = -1
@@ -140,6 +174,19 @@ class Mirror:
                     have = -1             # it thinks we have this picture, so ask for it again
         finally:
             connection.close()
+
+    def _take(self, header):
+        if not header:
+            return
+        try:
+            wanted = json.loads(header)
+        except ValueError:
+            wanted = None
+        if not isinstance(wanted, list) or len(wanted) > MAX_COMMANDS or not all(usable(c) for c in wanted):
+            log.warning("the editor sent settings that can't be used")
+            return
+        for command in wanted:
+            self._commands.put(command)
 
     def _send(self):
         """Pass on buttons, the knob and CONT, in order."""

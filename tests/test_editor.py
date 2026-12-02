@@ -319,6 +319,12 @@ def checks(editor, folder):
                      {"button": "\u0000"}, {"situation": "__init__"}):
             assert post(path, junk)[0] == 200, (path, junk)
     assert post("/api/pretty", {"keys": "RALT + l"})[1] == {"keys": "ralt+l", "pretty": "Right Alt + L"}
+    # the Settings tab, without the MFD app
+    assert get("/api/app") == (200, {"mfd": "closed", "settings": None})
+    assert post("/api/app", {"command": "flash:50"})[0] == 409, "the MFD app isn't running"
+    for junk in ({"command": "exit"}, {"command": "restart"}, {}, {"command": 7}, {"command": "x" * 2000}):
+        assert post("/api/app", junk)[0] == 422, junk
+    assert editor.take_commands() == []
     assert post("/api/pretty", {"keys": "what"})[0] == 422 and post("/api/pretty", {})[0] == 422
     for kind in ("plus_minus", "marks", "black_marks", "groups"):
         assert len(get(f"/api/pictures?kind={kind}")[1]) == len(E.styles.CHOICES[kind])

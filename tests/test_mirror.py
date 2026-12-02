@@ -110,6 +110,35 @@ def together():
     time.sleep(0.5)
     assert editor.session.picked == [0, ""], "its buttons do nothing in the editor while it's off"
 
+    # the Settings tab: the app says what its settings are, and the ones chosen on the page reach it straight away
+    assert editor.app() == {"mfd": "ready", "settings": None}, "nothing yet"
+    mirror.settings({"flash": 50, "note": "Ünïcode \u2713"})
+    assert wait(lambda: editor.app()["settings"] == {"flash": 50, "note": "Ünïcode \u2713"})
+    got = []
+    sent = time.monotonic()
+    assert editor.to_app_command({"command": "gamelog:D:\\Spiele\\Ünï Game\\LIVE\\Game.log"})
+    assert editor.to_app_command({"command": "flash:75"})
+    assert wait(lambda: got.extend(mirror.commands()) or len(got) >= 2)
+    took = time.monotonic() - sent
+    assert got == ["gamelog:D:\\Spiele\\Ünï Game\\LIVE\\Game.log", "flash:75"] and took < 0.5, ("in order, straight away", got, took)
+    for junk in ({"command": "exit"}, {"command": "restart"}, {"command": "toggle"}, {"command": "editor"}, {"command": 5},
+                 {}, {"command": "flash:" + "9" * 700}, {"command": "flash:5\n"}, {"command": ["flash:50"]}):
+        try:
+            editor.to_app_command(junk)
+            raise AssertionError(("it took", junk))
+        except ValueError:
+            pass
+    for n in range(30):
+        editor.to_app_command({"command": f"lights:{n}"})
+    assert wait(lambda: got.extend(mirror.commands()) or len(got) >= 2 + M.MAX_COMMANDS)
+    time.sleep(0.5)
+    got.extend(mirror.commands())
+    assert len(got) == 2 + M.MAX_COMMANDS, ("a page can't flood the MFD app", len(got))
+    assert mirror.found == 1
+    for header in ('["exit"]', '["flash:50", 5]', "not json", '{"flash": 50}', '["flash:50"]' * 1):
+        mirror._take(header)
+    assert mirror.commands() == ["flash:50"], "the app only takes settings, whatever the editor sends"
+
     page()
     assert editor.set_show(True) == {"mfd": "showing"}
     assert wait(lambda: mirror.showing and mirror.picture() is not None), "it shows up"
@@ -195,6 +224,8 @@ def together():
     real, E.MFD_GONE_S = E.MFD_GONE_S, 1.5
     mirror.close()
     assert wait(lambda: editor.mfd() == "closed" and not editor.show), "the MFD app has closed"
+    assert editor.app() == {"mfd": "closed", "settings": None}, "its settings can't be changed now"
+    assert editor.to_app_command({"command": "flash:50"}) is False and editor.take_commands() == []
     E.MFD_GONE_S = real
 
     # the editor closes
@@ -330,6 +361,14 @@ class Device:
 class FakeMirror:
     showing = False
     blocked = "starting"
+
+    connected, found = False, 0          # (the Settings tab: no editor here)
+
+    def commands(self):
+        return []
+
+    def settings(self, state):
+        pass
 
     def __init__(self):
         self.calls, self.shot = [], None
@@ -630,7 +669,8 @@ print("saving in the editor updates the MFD, and a panel that can't be read is n
 started, real_popen = [], subprocess.Popen
 A.subprocess.Popen = lambda command, **k: started.append((command, k))
 texts = [i.text for i in app.tray_menu()]
-assert "Open the panel editor" in texts and "Start with Windows" in texts and not any("original" in t for t in texts)
+assert texts == [app._status(), "", "Open the editor (panels and settings)", "", f"Turn screen and button lights {'off' if app.power.on else 'on'}", "",
+                 "Restart the MFD app", "Exit"], ("only what you'd do now: settings are in the editor", texts)
 app.on_tray("editor")
 assert started[-1][0][1:] == ["-m", "scmfd.editor"] and started[-1][1]["cwd"] == str(APP)
 app.on_tray("go-back")
@@ -639,18 +679,25 @@ on, changed = [False], []
 A.startup.is_on = lambda: on[0]
 A.startup.turn_on = lambda: changed.append("on") or on.__setitem__(0, True) or True
 A.startup.turn_off = lambda: changed.append("off") or on.__setitem__(0, False) or True
+A.checks.telemetry_enabled = lambda: None
 app._check_startup()
-items = {i.text: i for i in app.tray_menu()}
-assert items["Start with Windows"].enabled and not items["Start with Windows"].checked
-assert "Restart the MFD app" in items and "Exit" in items
-app.on_tray("startup")
-assert wait(lambda: changed == ["on"]) and wait(lambda: app._starts_with_windows), "Start with Windows: on"
-assert {i.text: i for i in app.tray_menu()}["Start with Windows"].checked
-app.on_tray("startup")
+assert app.settings_state()["startup"] is False
+app.on_tray("startup:on")
+assert wait(lambda: changed == ["on"]) and wait(lambda: app.settings_state()["startup"] is True), "Start with Windows: on"
+app.on_tray("startup:on")
+time.sleep(0.3)
+assert changed == ["on"], "it's already on"
+app.on_tray("startup:off")
 assert wait(lambda: changed == ["on", "off"]) and wait(lambda: not app._starts_with_windows), "and off again"
+app.on_tray("startup")
+assert wait(lambda: changed == ["on", "off", "on"]), "nothing after the : switches it over"
+for junk in ("startup:yes", "startup:1", "startup:ON"):
+    app.on_tray(junk)
+time.sleep(0.3)
+assert changed == ["on", "off", "on"]
 A.subprocess.Popen = real_popen
 pygame.quit()
-print("tray menu: opens the editor, and switches Start with Windows on and off")
+print("tray menu: only open the editor, the screen, restart and exit. Start with Windows switches on and off")
 
 # ================================================================ settings
 with tempfile.TemporaryDirectory() as t:

@@ -689,6 +689,14 @@ assert second.page.name == "SHIP", "it always starts on this position's panel"
 class FakeMirror:
     showing, blocked = False, ""
 
+    connected, found = False, 0          # (the Settings tab: no editor here)
+
+    def commands(self):
+        return []
+
+    def settings(self, state):
+        pass
+
     def __init__(self):
         self.calls = []
 

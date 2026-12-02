@@ -194,8 +194,13 @@ class GameLog:
         self._ctime = None
         self._partial = b""
         self._next_locate = 0.0
+        self._wanted = None         # a file chosen in the editor, until the reader picks it up
 
     # ---- public ---------------------------------------------------------------
+    def use(self, path):
+        """Read this file from now on ("" = find it by itself). The reader changes over at its next look."""
+        self._wanted = path or ""
+
     def start(self):
         threading.Thread(target=self._run, name="gamelog", daemon=True).start()
 
@@ -215,6 +220,11 @@ class GameLog:
 
     def poll(self):
         now = time.time()
+        wanted, self._wanted = self._wanted, None
+        if wanted is not None:
+            self.configured, self._next_locate = wanted, 0.0
+            if not wanted:
+                self.path = None          # find it again
         if now >= self._next_locate:
             self._next_locate = now + LOCATE_S
             exe = running_sc_exe()
