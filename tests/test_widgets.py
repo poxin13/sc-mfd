@@ -337,10 +337,11 @@ def rows_used(data_):
     return {y for y in range(S) if any(max(image.get_at((x, y))[:3]) > 100 for x in range(int(S * 0.23), int(S * 0.77), 3))}
 
 
-empty = P.clean(dict(no_widgets, buttons={}, widgets={}))
+empty = P.clean(dict(no_widgets, buttons={"1": {"label": "A", "keys": "f1"}}, widgets={}))
 app.glow = 0.0
 blank = rows_used(frame(empty))
 assert not {y for y in blank if S * 0.09 < y < S * 0.85}, "with no widgets, the middle is empty, without dividers"
+assert {y for y in rows_used(frame(P.clean(dict(empty, buttons={})))) if S * 0.09 < y < S * 0.85}, "an empty panel says so"
 for area, line in (("top", 0.26), ("bottom", 0.655)):
     with_one = rows_used(frame(P.clean(dict(empty, widgets=one(area, {"type": "note", "text": "HI"})))))
     other = 0.655 if area == "top" else 0.26

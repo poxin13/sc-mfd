@@ -293,6 +293,23 @@ for trial in range(60):
         tap(key)
 print("60 random panels: no problems")
 
+# ---- labels that run into widgets
+def runs_into(label, key="8", **widgets_):
+    changed = copy.deepcopy(P.starter())
+    changed["buttons"][key] = {"label": label, "keys": "f1"}
+    changed["widgets"].update(widgets_)
+    pv.set_panel(P.clean(changed))
+    return [n["where"] for n in pv.labels()[1] if "runs into" in n["text"]]
+
+
+assert runs_into("MINING") == [] and runs_into("COMBAT\nMODE") == ["button 8"] and runs_into("A\nB\nC")[0] == "button 8"
+assert runs_into("COMBAT\nMODE", top=[]) == [], "nothing's there"
+assert runs_into("ONE\nTWO", "6") == [], "it's beside the ship's name"
+pv.set_panel(P.starter())
+assert pv.labels()[1] == [], "the usual layout has no problems"
+pv.set_panel(panel)
+print("labels: you're told when one runs into a widget")
+
 # ---- pictures of the styles don't affect the panel
 changed_panel = copy.deepcopy(panel)
 changed_panel["buttons"]["11"]["color"] = [90, 160, 255]

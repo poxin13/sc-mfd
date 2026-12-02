@@ -340,6 +340,12 @@ class FakeMirror:
     def button(self, *a):
         self.calls.append(("button",) + a)
 
+    def position(self, n):
+        self.calls.append(("position", n))
+
+    def step(self, by):
+        self.calls.append(("step", by))
+
     def view(self, *a):
         self.calls.append(("view",) + a)
 
@@ -601,21 +607,21 @@ changed["buttons"]["11"].update(label="WHEELS", keys="f9", color=[90, 160, 255])
 changed["style"]["plus_minus"], changed["colors"] = "chevrons", P.THEMES["Teal"]
 time.sleep(0.05)
 store.save(P.clean(changed))
-time.sleep(M.PanelFile.EVERY_S + 0.1)
+time.sleep(app.book.EVERY_S + 0.1)
 step()
 assert app.page.binds[11][0] == "WHEELS" and app.style["plus_minus"] == "chevrons" and app.paint.colors["fg"] == (95, 225, 240)
 assert app.popup[1] == "PANEL UPDATED"
 for junk in ("{", "[]", '{"format": 1, "buttons": {"18": {}}}'):
     store.path.write_text(junk, encoding="utf-8")
-    time.sleep(M.PanelFile.EVERY_S + 0.1)
+    time.sleep(app.book.EVERY_S + 0.1)
     step()
     assert app.page.binds[11][0] == "WHEELS", "a panel that can't be read is never used"
 store.path.unlink()
-time.sleep(M.PanelFile.EVERY_S + 0.1)
+time.sleep(app.book.EVERY_S + 0.1)
 step()
-assert app.page.binds[11][0] == "WHEELS"
+assert app.panel_id in ("panel-2", "panel-3") and 11 not in app.page.binds, "a missing panel counts as deleted"
 store.save(full_panel())
-time.sleep(M.PanelFile.EVERY_S + 0.1)
+time.sleep(app.book.EVERY_S + 0.1)
 step()
 assert app.page.binds[11][0] == "GEAR"
 print("saving in the editor updates the MFD, and a panel that can't be read is never used")

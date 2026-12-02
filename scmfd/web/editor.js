@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const SIDES = { L: "Left side", T: "Top row", R: "Right side", B: "Bottom row" };
 const FIXED = {
-  18: ["MENU", "MENU is always here, so you can always leave a panel."],
+  18: ["MENU", "MENU is always here, so you can always leave a panel. It lists all your panels. On the MFD, press one to open it, or hold it to put it on the switch position you're on."],
   i16: ["MISL CLR", "This button only appears during a missile warning. It clears the warning, and never does anything else."],
 };
 
@@ -16,9 +16,10 @@ if (location.hash.length > 1) {
 const KEY = sessionStorage.getItem("key") || "";
 
 let info = {};            // things that don't change
-let panel = null;         // the panel as it is on this page
-let rev = 0;              // the editor's version of it
-let now = {};             // the rest of the editor's last reply: notes, labels and so on
+let id = null;            // the panel you're editing
+let panel = null;         // what's in it, as it is on this page
+const revs = new Map();   // panel -> the editor's version of it
+let now = {};             // the rest of the editor's last reply: notes, labels, your library, the switch and so on
 let status = {};          // what the preview is doing
 let tab = "button";
 let selected = "11";
@@ -56,35 +57,41 @@ function report(e) {
   else if (!(e instanceof TypeError)) console.error(e);
 }
 
-// Changes go one at a time. If you're faster than the editor, only your newest change is sent.
+// Changes go one at a time. If you're faster than the editor, only your newest change to each panel is sent.
+// The MFD's switch can change which panel you're editing at any moment, so every change says which panel it's for.
 let sending = null;
-let waiting = null;
+let queue = [];           // changes that haven't been sent yet: {id, panel, merge}
+let onItsWay = null;      // the one being sent
 
 function change(edit, merge = null) {
   const next = structuredClone(panel);
   edit(next);
   panel = next;
-  waiting = { merge };
-  sending ??= sendChanges().finally(() => { sending = null; });
+  queue = [...queue.filter((c) => c.id !== id), { id, panel, merge }];
+  sending ??= sendChanges().finally(() => { sending = null; follow(); });
   return sending;
 }
 
 async function sendChanges() {
-  while (waiting) {
-    const { merge } = waiting;
-    waiting = null;
+  while (queue.length) {
+    const sent = queue.shift();
+    onItsWay = sent;
     try {
-      const reply = await post("/api/panel", { rev, panel, merge });
-      problem = null;
-      use(reply, waiting !== null);
+      const reply = await post("/api/panel", { id: sent.id, rev: revs.get(sent.id), panel: sent.panel, merge: sent.merge });
+      onItsWay = null;
+      revs.set(sent.id, reply.sent_rev);
+      if (sent.id === id) problem = null;
+      use(reply);
     } catch (e) {
+      onItsWay = null;
       if (e instanceof Refused && e.code === 422) {
-        problem = e.reply;
+        if (sent.id === id) problem = e.reply;
+        else toast(`Not used: ${e.message}.`);
         showProblem();
       } else if (e instanceof Refused && e.code === 409) {
-        waiting = null;
+        queue = queue.filter((c) => c.id !== sent.id);
         toast(e.message);
-        await loadChanges();
+        await loadChanges().catch(report);
       } else {
         report(e);
       }
@@ -93,24 +100,76 @@ async function sendChanges() {
 }
 
 async function loadChanges() {
-  const reply = await get("/api/state");
+  const reply = await get("/api/changes");
   problem = null;
   use(reply);
   draw();
 }
 
-/** Use the editor's reply. If there's a newer change here, keep this page's panel. */
-function use(reply, newerHere = false) {
-  rev = reply.rev;
-  if (!newerHere) panel = reply.panel;
+/** Use the editor's newest version of everything. Changes here that it hasn't seen yet are always kept.
+ *  keepMine: also keep a change it refused, so you can fix it. */
+function use(reply, keepMine = false) {
+  if (reply.stamp < now.stamp) return;          // a newer reply has already arrived
+  const moved = reply.id !== id;
+  id = reply.id;
+  revs.set(id, reply.rev);
+  if (moved) leavePanel();
+  const newer = queue.find((c) => c.id === id) || (onItsWay?.id === id ? onItsWay : null);
+  if (newer) panel = newer.panel;
+  else if (moved || !keepMine) panel = reply.panel;
   now = reply;
   showAround();
+  if (moved) draw();
+}
+
+/** You're about to see a different panel, so forget what only belonged to the last one. */
+function leavePanel() {
+  stopRecording?.();
+  stopDrag?.();
+  problem = chosenWidget = usedSet = setForm = null;
+  chooserOpen = {};
+}
+
+let busy = 0;             // requests whose replies will also bring this page up to date
+let following = false;
+/** Catch up with changes made somewhere else, such as with the MFD's switch or in another tab. */
+async function follow() {
+  if (following || busy || sending || !(status.stamp > now.stamp)) return;
+  following = true;
+  let more = false;
+  try {
+    const reply = await get("/api/changes");
+    if (!busy && !sending && reply.stamp > now.stamp) {
+      const same = reply.id === id && reply.rev === revs.get(id);
+      const moved = reply.id !== id;
+      if (!same) problem = null;
+      use(reply, same);
+      if (!moved && (!same || tab === "panels")) draw();
+      more = true;
+    }
+  } catch (e) {
+    report(e);
+  } finally {
+    following = false;
+  }
+  if (more) follow();
 }
 
 async function command(path, data = {}) {
+  busy += 1;
+  try {
+    return await runCommand(path, data);
+  } finally {
+    busy -= 1;
+    follow();
+  }
+}
+
+/** Returns the editor's reply, or false if it was refused. */
+async function runCommand(path, data) {
   stopRecording?.();
   if (sending) await sending;
-  if (path === "/api/save" && problem) {
+  if (path.startsWith("/api/save") && problem) {
     toast(`Fix this first: ${problem.error}`);
     return false;
   }
@@ -119,11 +178,13 @@ async function command(path, data = {}) {
     return true;
   }
   try {
-    const reply = await post(path, { rev, ...data });
+    const reply = await post(path, { id, rev: revs.get(id), ...data });
+    const dropped = problem && reply.id !== id ? problem.error : null;
     problem = null;
     use(reply);
     draw();
-    return true;
+    if (dropped) toast(`Your last change wasn't used: ${dropped}.`);
+    return reply;
   } catch (e) {
     if (e instanceof Refused && e.code === 409) {
       toast(e.message);
@@ -170,6 +231,7 @@ async function watch() {
       }
       status = JSON.parse(reply.headers.get("X-Status"));
       showStatus();
+      follow();
     } catch (e) {
       if (e instanceof Refused && e.code === 403) {
         stopped("Open the editor with edit.bat", "This page is from an earlier time, or wasn't opened by the editor.");
@@ -402,7 +464,8 @@ function showOnMfd() {
   node.disabled = !on && state !== "ready";
   node.setAttribute("aria-pressed", String(on));
   const does = mode === "try" ? "Press its buttons to try them" : "Press its buttons to choose them here";
-  const text = on ? `This is on your MFD too. ${does}. Nothing is sent to the game.` : ON_MFD[state] || ON_MFD.setup;
+  const text = on ? `This is on your MFD too. ${does}. Its switch and SYM change panels. Nothing is sent to the game.`
+    : ON_MFD[state] || ON_MFD.setup;
   if ($("safe").textContent !== text) $("safe").textContent = text;
   const [count, key] = status.picked || [0, ""];
   if (lastPicked !== null && count !== lastPicked && mode === "edit" && key) choose(key);
@@ -434,8 +497,12 @@ function showStatus() {
 
 function showAround() {
   const { unsaved, can_undo: canUndo, can_redo: canRedo, notes } = now;
-  $("saved").textContent = unsaved ? "Not saved yet" : "Saved";
-  $("saved").classList.toggle("unsaved", unsaved);
+  const others = now.library.filter((p) => p.unsaved && p.id !== id).length;
+  const some = (n) => `${n} ${unsaved ? "" : "other "}panel${n === 1 ? "" : "s"} not saved yet`;
+  $("saved").textContent = others ? some(others + (unsaved ? 1 : 0)) : unsaved ? "Not saved yet" : "Saved";
+  $("saved").classList.toggle("unsaved", unsaved || others > 0);
+  $("save-all").hidden = !others;
+  showPanels();
   $("save").disabled = $("discard").disabled = !unsaved && !problem;
   $("undo").disabled = !canUndo && !problem;
   $("redo").disabled = !canRedo;
@@ -456,7 +523,7 @@ function goTo(where) {
   const [kind, name] = where.split(" ");
   if (mode === "try") setMode("edit");
   if (kind === "button") return choose(name);
-  tab = { color: "colors", colors: "colors", groups: "groups", style: "style", widgets: "widgets" }[kind] || tab;
+  tab = { color: "colors", colors: "colors", groups: "groups", style: "style", widgets: "widgets", panels: "panels" }[kind] || tab;
   return draw();
 }
 
@@ -484,7 +551,8 @@ function draw() {
   const active = pane.contains(document.activeElement) ? document.activeElement : null;
   const focused = active?.dataset.name;
   const typing = active?.matches('textarea, input[type="text"]') ? [active.selectionStart, active.selectionEnd] : null;
-  const scrolled = pane.dataset.shows === `${mode} ${tab} ${selected}` ? pane.scrollTop : 0;
+  const samePanel = pane.dataset.panel === id;
+  const scrolled = pane.dataset.shows === `${mode} ${tab} ${selected} ${id}` ? pane.scrollTop : 0;
   document.body.classList.toggle("editing", mode === "edit");
   document.body.classList.toggle("arranging", mode === "edit" && tab === "widgets");
   $("mode-edit").setAttribute("aria-pressed", String(mode === "edit"));
@@ -496,11 +564,13 @@ function draw() {
     node.tabIndex = open ? 0 : -1;
     if (open) pane.setAttribute("aria-labelledby", node.id);
   }
-  const parts = mode === "try" ? tryPane() : { button: buttonPane, widgets: widgetsPane, style: stylePane, colors: colorsPane, groups: groupsPane }[tab]();
+  const parts = mode === "try" ? tryPane() : { panels: panelsPane, button: buttonPane, widgets: widgetsPane, style: stylePane, colors: colorsPane, groups: groupsPane }[tab]();
   pane.replaceChildren(...parts.filter(Boolean));
-  pane.dataset.shows = `${mode} ${tab} ${selected}`;
+  pane.dataset.shows = `${mode} ${tab} ${selected} ${id}`;
+  pane.dataset.panel = id;
   pane.scrollTop = scrolled;
-  if (focused) {
+  // if the MFD's switch changes panels while you're typing, the rest mustn't go into the new panel
+  if (focused && (samePanel || !active.matches('textarea, input:not([type="checkbox"], [type="radio"]), select'))) {
     const again = pane.querySelector(`[data-name="${CSS.escape(focused)}"]`);
     again?.focus({ preventScroll: true });
     if (typing && again?.setSelectionRange) again.setSelectionRange(...typing);
@@ -512,11 +582,210 @@ function draw() {
 
 const problemLine = () => el("p", { className: "error", role: "alert", hidden: true, data: { name: "problem" } });
 
+// ---- your panels and the switch
+// Adding, deleting and swapping panels happens straight away. Changes inside a panel still have to be saved.
+const panelOf = (pid) => now.library.find((p) => p.id === pid);
+const nameOf = (pid) => panelOf(pid)?.name ?? "That panel";
+const positionsOf = (pid) => Object.keys(now.switch).filter((p) => now.switch[p].includes(pid));
+
+/** A small button that opens a list. options: [value, text, group]. */
+function picker(text, title, name, options, pick) {
+  const list = select([["", title], ...options], "", (value) => {
+    list.value = "";
+    if (value) pick(value);
+  }, name);
+  list.firstChild.hidden = list.firstChild.disabled = true;
+  list.setAttribute("aria-label", title);
+  list.disabled = !options.length;
+  return el("label", { className: "picker", title }, el("span", {}, text), list);
+}
+
+/** Put these panels on a switch position. */
+async function setPosition(position, ids, open, text) {
+  const was = now.switch[position];
+  const before = id;
+  if (await command("/api/switch", { position, was, ids, open })) {
+    toast(`${text} This is already saved.`, ["Undo", () => command("/api/switch", { position, was: ids, ids: was, open: before })]);
+  }
+}
+
+async function addPanel(kind, position = null, instead = null) {
+  const before = id;
+  const was = position && now.switch[position];
+  const reply = await command("/api/library/add", { kind, position, instead });
+  if (!reply) return;
+  const { added } = reply;
+  if (mode === "try") setMode("edit");
+  tab = "panels";
+  draw();
+  $("pane").querySelector('[data-name="panel name"]')?.select();
+  toast(`${nameOf(added)} was added${position ? ` to ${position}` : ""}. Type a name for it.`, ["Undo", async () => {
+    if (position && !await command("/api/switch", { position, was: reply.switch[position], ids: was, open: before })) return;
+    if (await command("/api/library/delete", { panel: added }) && panelOf(before)) await command("/api/select", { open: before });
+  }]);
+}
+
+let deletedAt = -Infinity;
+async function deletePanel(pid) {
+  if (performance.now() - deletedAt < 1500) return;      // the second click of a double-click, now on another panel's button
+  deletedAt = performance.now();
+  const name = nameOf(pid);
+  const reply = await command("/api/library/delete", { panel: pid });
+  if (!reply) return;
+  toast(`${name} was deleted. You can also put it back from Recently deleted.`,
+    ["Undo", () => command("/api/library/restore", { file: reply.file })]);
+}
+
+/** Put a panel's name on its button, with a dot if it has unsaved changes. */
+function fillName(node, { name, unsaved }) {
+  node.replaceChildren(name, ...(unsaved ? [el("i", { className: "dot", role: "img", ariaLabel: "not saved yet" })] : []));
+}
+
+const choosePanel = (pid, position = null) => command("/api/select", { open: pid, position });
+
+const newPanels = () => (now.library.length >= info.limits.panels ? []
+  : [["new blank", "New blank panel", "New panel"], ["new copy", `A copy of ${nameOf(id)}`, "New panel"]]);
+
+function panelChip(pid, position) {
+  const item = panelOf(pid);
+  const { name } = item;
+  const ids = now.switch[position] || [];
+  // if you opened a panel that isn't on this position, mark it wherever it is
+  const here = pid === id && (position === now.position || !(now.switch[now.position] || []).includes(id));
+  const pick = button("", () => choosePanel(pid, position), "pick");
+  fillName(pick, item);
+  pick.dataset.name = `panel ${position} ${pid}`;
+  pick.title = `Edit ${name}${item.unsaved ? " (not saved yet)" : ""}`;
+  pick.setAttribute("aria-pressed", String(here));
+  if (!position) return el("span", { className: "chip" }, pick);
+  const at = ids.indexOf(pid);
+  const options = [...now.library.filter((p) => p.id !== pid)
+    .map((p) => [`put ${p.id}`, ids.includes(p.id) ? `${p.name} (swap their order)` : p.name, "Put here instead"]),
+  ...newPanels(), ...(ids.length > 1 ? [["remove", `Take ${name} off ${position}`, "Other"]] : [])];
+  return el("span", { className: "chip" }, pick, picker("\u21C4", `Swap ${name} on ${position}`, `swap ${position} ${pid}`, options, (value) => {
+    const [what, next] = value.split(" ");
+    if (what === "new") return addPanel(next, position, pid);
+    if (what === "remove") {
+      return setPosition(position, ids.filter((p) => p !== pid), null, `${name} is off ${position}, but still in your library.`);
+    }
+    const other = ids.indexOf(next);
+    const changed = ids.with(at, next);
+    if (other >= 0) changed[other] = pid;
+    return setPosition(position, changed, next, other >= 0 ? `${name} and ${nameOf(next)} swapped places on ${position}.`
+      : `${nameOf(next)} is now on ${position}, instead of ${name}.`);
+  }));
+}
+
+let shownPanels = "";
+function showPanels() {
+  const looks_ = JSON.stringify([now.library, now.switch, now.position, id]);
+  if (looks_ === shownPanels) return;          // don't close a list that's open
+  shownPanels = looks_;
+  const bar = $("panels");
+  const focused = bar.contains(document.activeElement) ? document.activeElement.dataset.name : null;
+  const groups = Object.entries(now.switch).map(([position, ids]) => {
+    const add = picker("+", `Add a panel to ${position}`, `add ${position}`, ids.length >= info.limits.on_position ? []
+      : [...now.library.filter((p) => !ids.includes(p.id)).map((p) => [`put ${p.id}`, p.name, "Add from your library"]), ...newPanels()],
+    (value) => {
+      const [what, next] = value.split(" ");
+      if (what === "new") return addPanel(next, position);
+      return setPosition(position, [...ids, next], next, `${nameOf(next)} is on ${position} too. SYM moves between its panels.`);
+    });
+    return el("div", {
+      className: `position${position === now.position ? " here" : ""}`, role: "group", ariaLabel: `Switch position ${position}`,
+    }, el("strong", {}, position), ...ids.map((pid) => panelChip(pid, position)), add);
+  });
+  const rest = now.library.filter((p) => !positionsOf(p.id).length);
+  if (rest.length) {
+    groups.push(el("div", { className: "position", role: "group", ariaLabel: "Not on the switch" },
+      rest.some((p) => p.id === id) && panelChip(id, null),
+      picker(`Others (${rest.length})`, "Panels that aren't on the switch", "others", rest.map((p) => [p.id, p.name]), (pid) => choosePanel(pid))));
+  }
+  for (const p of now.library) {           // and in the Panels tab, as you type
+    const node = $("pane").querySelector(`[data-name="library ${p.id}"]`);
+    if (node) fillName(node, p);
+  }
+  bar.replaceChildren(...groups);
+  if (focused) bar.querySelector(`[data-name="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+}
+
+async function useEverywhere(what) {
+  const reply = await command("/api/everywhere", { what });
+  if (!reply) return;
+  if (!reply.count) toast(`Every panel already has this ${what === "colors" ? "panel's colors" : "style"}.`);
+  else {
+    toast(`Changed ${reply.count} other panel${reply.count === 1 ? "" : "s"}. Press Save all to use ${reply.count === 1 ? "it" : "them"} on the MFD.`,
+      ["Undo", () => command("/api/everywhere/undo")]);
+  }
+}
+
+function panelsPane() {
+  const full = now.library.length >= info.limits.panels;
+  const on = positionsOf(id);
+  const name = el("input", {
+    type: "text", value: panel.name, className: "caps", spellcheck: false, maxLength: info.limits.panel_name, data: { name: "panel name" },
+    on: {
+      input: (e) => change((p) => { p.name = e.target.value; }, "panel name"),
+      change: () => draw(),
+    },
+  });
+  const add = (kind, title, about) => el("button", {
+    type: "button", disabled: full, data: { name: `new ${kind}` }, on: { click: () => addPanel(kind) },
+  }, el("strong", {}, title), el("span", {}, about));
+  const list = (text) => (text.length > 1 ? `${text.slice(0, -1).join(", ")} and ${text.at(-1)}` : text[0]);
+  const parts = [el("div", { className: "head" }, el("h2", {}, "Panels"), el("span", {}, `${now.library.length} of ${info.limits.panels}`)),
+    problemLine(),
+    field("This panel's name", name, `Up to ${info.limits.panel_name} letters. ${on.length ? `It's on switch position${on.length > 1 ? "s" : ""} ${list(on)}.` : "It isn't on the switch."}`),
+    el("div", { className: "row wrap" }, Object.assign(button("Make a copy", () => addPanel("copy")), { disabled: full }),
+      now.library.length > 1 && button(`Delete ${panel.name}`, () => deletePanel(id), "plain remove"))];
+  if (now.library.length > 1) {
+    parts.push(el("div", { className: "field" }, el("span", { className: "name" }, "Use on every panel"),
+      el("div", { className: "row wrap" }, button("These colors", () => useEverywhere("colors")), button("This style", () => useEverywhere("style")))));
+  }
+  parts.push(el("hr"), el("div", { className: "field" }, el("span", { className: "name" }, "All your panels"),
+    el("p", { className: "hint" }, "To change what's on the switch, use \u21C4 and + above the preview. It's saved straight away."),
+    el("ul", { className: "library" }, ...now.library.map((p) => {
+      const at = positionsOf(p.id);
+      const pick = button("", () => choosePanel(p.id), "pick");
+      fillName(pick, p);
+      pick.dataset.name = `library ${p.id}`;
+      pick.setAttribute("aria-pressed", String(p.id === id));
+      return el("li", {}, pick, el("span", {}, at.length ? `On ${list(at)}` : "Not on the switch"));
+    }))),
+  el("div", { className: "field" }, el("span", { className: "name" }, "Add a panel"),
+    el("div", { className: "gallery" }, add("blank", "Blank", "Nothing on it, in these colors"),
+      add("copy", `Copy of ${panel.name}`, "The same buttons and keys"),
+      add("original", "My original panel", "The one you started with"),
+      add("usual", "Usual layout", "All the usual buttons, without keys")),
+    full && el("p", { className: "hint" }, "That's as many as you can have. Delete one first.")));
+  if (now.deleted.length) {
+    parts.push(el("hr"), el("div", { className: "field" }, el("span", { className: "name" }, "Recently deleted"),
+      el("ul", { className: "library" }, ...now.deleted.map((d) => {
+        const back = button("Put back", async () => {
+          const reply = await command("/api/library/restore", { file: d.file });
+          if (reply) toast(`${nameOf(reply.added)} is back in your library.`);
+        });
+        back.disabled = full;
+        back.dataset.name = `restore ${d.file}`;
+        back.setAttribute("aria-label", `Put ${d.name} back`);
+        const when = new Date(d.when.replace(" ", "T"));
+        return el("li", {}, el("strong", {}, d.name), el("span", {}, when.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })), back);
+      }))));
+  }
+  parts.push(el("hr"), el("div", { className: "tip" }, el("strong", {}, "On the MFD"),
+    el("ul", {}, el("li", {}, "The 1/2/3 switch shows that position's panel."),
+      el("li", {}, "SYM moves between panels on the same position."),
+      el("li", {}, "In MENU, press a panel to open it. Hold it to put it on the position you're on."))));
+  return parts;
+}
+
 // ---- one button
 const TYPES = [["press", "Press"], ["hold", "Tap or hold"], ["twice", "Press twice"], ["menu", "Menu"],
-  ["label", "Label only (the game reads this button)"], ["stopwatch", "Stopwatch (on the MFD only)"]];
+  ["label", "Label only (the game reads this button)"], ["open", "Open a panel"], ["stopwatch", "Stopwatch (on the MFD only)"]];
+const ON_MFD_ONLY = ["open", "stopwatch"];        // these never send anything
 
 function typeOf(b) {
+  if (b.open !== undefined) return "open";
   if (b.action) return "stopwatch";
   if (b.in_game) return "label";
   if (b.choices) return "menu";
@@ -526,13 +795,12 @@ function typeOf(b) {
 
 function setType(b, type) {
   const combo = b.choices ? b.choices[0] : b.keys || "";
-  for (const k of ["in_game", "choices", "hold", "confirm", "keys", "action"]) delete b[k];
+  for (const k of ["in_game", "choices", "hold", "confirm", "keys", "action", "open"]) delete b[k];
   if (type === "menu") b.choices = [combo, ""];
-  else b.keys = type === "label" || type === "stopwatch" ? "" : combo;
-  if (type === "stopwatch") {
-    b.action = "stopwatch";
-    delete b.state;
-  }
+  else b.keys = type === "label" || ON_MFD_ONLY.includes(type) ? "" : combo;
+  if (ON_MFD_ONLY.includes(type)) delete b.state;
+  if (type === "stopwatch") b.action = "stopwatch";
+  if (type === "open") b.open = "";
   if (type === "label") b.in_game = true;
   if (type === "hold") b.hold = `HOLDING ${b.name || words(b)}`.slice(0, info.limits.name).trim();
   if (type === "twice") b.confirm = true;
@@ -555,6 +823,7 @@ function applyPreset(key, id) {
     if (!b.choices) b.keys = "";
     if (same) {                          // putting a preset back the way it was keeps its keys
       if (b.choices && before.choices) b.choices = before.choices;
+      else if (b.open !== undefined && before.open) b.open = before.open;
       else if (!b.in_game && !b.action && before.keys) b.keys = before.keys;
     }
     if (before?.color) b.color = before.color;
@@ -599,7 +868,7 @@ function buttonPane() {
     el("div", { className: "tip caution", hidden: true, data: { name: "button-notes" } }),
     doesBox(b),
     field("Words on the MFD", label, "Up to 3 lines of 12. Use just + or - for an arrow."),
-    field("Message when it's pressed", name),
+    type !== "open" && field("Message when it's pressed", name),
     field("Preset", select([["", "None (custom button)"], ...info.presets.map((p) => [p.id, p.title, p.group])], b.preset || "", (id) => {
       if (id) applyPreset(selected, id);
       else edit((x) => { delete x.preset; }, { again: true });
@@ -607,6 +876,7 @@ function buttonPane() {
     preset?.tip && el("p", { className: "tip" }, preset.tip),
     field("Type", Object.assign(select(TYPES, type, (t) => edit((x) => setType(x, t), { again: true }), "type"), { disabled: locked }))];
 
+  if (type === "open") parts.push(openField(b));
   if (type === "hold") {
     parts.push(field("Message while it's held", el("input", {
       type: "text", value: b.hold, className: "caps", spellcheck: false, maxLength: info.limits.name, data: { name: "hold" },
@@ -632,12 +902,12 @@ function buttonPane() {
           }, "Remove")))),
       b.choices.length < info.limits.choices
         && el("div", {}, button("Add a choice", () => edit((x) => { x.choices.push(""); }, { again: true })))));
-  } else if (type !== "label" && type !== "stopwatch") {
+  } else if (type !== "label" && !ON_MFD_ONLY.includes(type)) {
     parts.push(el("div", { className: "field" }, el("span", { className: "name" }, "Keys"),
       keysField("keys", b.keys, "Keys", (v) => edit((x) => { x.keys = v; }, { again: true }))));
   }
 
-  if (type !== "stopwatch") parts.push(field("Status light", select([["", "None"], ...Object.entries(info.states).map(([k, s]) => [k, s.title])], b.state || "",
+  if (!ON_MFD_ONLY.includes(type)) parts.push(field("Status light", select([["", "None"], ...Object.entries(info.states).map(([k, s]) => [k, s.title])], b.state || "",
     (v) => edit((x) => { if (v) x.state = v; else delete x.state; }, { again: true }), "state")));
   if (isArrow(b)) {
     parts.push(field("Arrow style", select([["", `Same as the panel (${info.styles.plus_minus[panel.style.plus_minus]})`],
@@ -659,7 +929,7 @@ function buttonPane() {
         type: "button", className: "plain", hidden: !b.color, data: { name: "own-color" },
         on: { click: () => edit((x) => { delete x.color; }, { again: true }) },
       }, "Use main color"))));
-  if (type !== "stopwatch") parts.push(el("label", { className: "check" }, el("input", {
+  if (!ON_MFD_ONLY.includes(type)) parts.push(el("label", { className: "check" }, el("input", {
     type: "checkbox", checked: Boolean(b.on_foot), data: { name: "on_foot" },
     on: { change: (e) => edit((x) => { if (e.target.checked) x.on_foot = true; else delete x.on_foot; }, { again: true }) },
   }), "Stays bright on foot"));
@@ -673,6 +943,20 @@ function buttonPane() {
   return parts;
 }
 
+/** A panel's name as a button's words, on two lines if it's long. */
+const asWords = (name) => (name.length > 8 ? name.replace(" ", "\n") : name);
+
+function openField(b) {
+  const target = panelOf(b.open);
+  return field("Panel to open", select([["", "Choose a panel"], ...(b.open && !target ? [[b.open, "A deleted panel"]] : []),
+    ...now.library.map((p) => [p.id, p.id === id ? `${p.name} (this one)` : p.name])], b.open, (next) => edit((x) => {
+    // name the button after its panel, unless it has words of its own
+    const usual = ["", "NEW", presetOf("open_panel").button.label, target && asWords(target.name)];
+    if (next && usual.includes(x.label)) x.label = asWords(panelOf(next).name);
+    x.open = next;
+  }, { again: true }), "open"));
+}
+
 function doesBox(b) {
   const list = [];
   const type = typeOf(b);
@@ -682,9 +966,15 @@ function doesBox(b) {
       "Lit while the stopwatch runs", "Nothing is sent, so it works on foot and while the game isn't active");
     if (!Object.values(panel.widgets).flat().some((w) => w.type === "stopwatch")) list.push("To see its time, add the Stopwatch widget");
   }
+  if (type === "open") {
+    const target = panelOf(b.open);
+    list.push(target ? `Opens ${target.name}. To go back, move the 1/2/3 switch or use SYM.`
+      : b.open ? "Its panel has been deleted, so choose another one" : "Choose which panel it opens",
+    "Lit while that panel is showing", "Nothing is sent, so it works on foot and while the game isn't active");
+  }
   const shown = (c) => prettyCombo(c).join(" + ");
-  if (type === "stopwatch") ;      // explained above
-  else if (type === "label") list.push("The MFD sends nothing. Star Citizen reads this button itself.");
+  if (ON_MFD_ONLY.includes(type)) ;      // explained above
+  else if (type === "label") list.push("The MFD sends nothing. Star Citizen reads this button itself, whichever panel is showing.");
   else if (!combos.every(Boolean)) list.push(type === "menu" ? "Sends nothing until every choice has keys" : "Sends nothing until it has a key");
   else if (type === "press") list.push(`One press sends ${shown(b.keys)}`);
   else if (type === "hold") list.push(`A tap sends ${shown(b.keys)}. Keeping it pressed holds those keys down.`);
@@ -694,7 +984,7 @@ function doesBox(b) {
   } else if (b.confirm === "off") list.push(`Turning it off takes two presses, with a white prompt. Turning it on takes one. Sends ${shown(b.keys)}.`);
   else list.push(`Two presses send ${shown(b.keys)}. After the first, it blinks red.`);
   if (b.state) list.push(...info.states[b.state].does);
-  if (!b.on_foot && type !== "stopwatch") list.push("Dimmed on foot, but still works");
+  if (!b.on_foot && !ON_MFD_ONLY.includes(type)) list.push("Dimmed on foot, but still works");
   return el("div", { className: "does" },
     el("div", { className: "row" }, el("strong", {}, "What it does"), el("button", {
       type: "button", data: { name: "demo" },
@@ -931,13 +1221,17 @@ function currentSet() {
 
 /** Save, rename or delete a set. These happen straight away, and Undo doesn't affect them. */
 async function changeSets(path, data) {
+  busy += 1;
   try {
     const reply = await post(path, data);
-    now.sets = reply.sets;
+    now.sets = reply.sets;           // follow() gets anything else that's changed
     return true;
   } catch (e) {
     report(e);
     return false;
+  } finally {
+    busy -= 1;
+    follow();
   }
 }
 
@@ -1103,10 +1397,12 @@ async function arrange(edit_, merge = null, explain = (text) => toast(text)) {
 
 /** Move a widget. to is its place once it's out of its old one. */
 async function moveWidget(from, to, merge = null, explain = undefined) {
+  const on = id;
   const done = await arrange((w) => {
     const [item] = w[from[0]].splice(from[1], 1);
     w[to[0]].splice(to[1], 0, item);
   }, merge, explain);
+  if (id !== on) return false;          // the MFD's switch has changed panels since
   if (done) chosenWidget = to;
   draw();
   return done;
@@ -1145,6 +1441,7 @@ function showBoxes() {
 // Dragging on the preview. Each move is sent as you drag, so the preview (and the MFD) shows where everything will go.
 let drag = null;
 let dragCount = 0;
+let stopDrag = null;
 function startDrag(e) {
   if (mode !== "edit" || tab !== "widgets" || e.button !== 0 || drag) return;
   const glass = $("glass").getBoundingClientRect();
@@ -1165,17 +1462,22 @@ function startDrag(e) {
     }
     if (drag.moved) dragTo(at(event)[1]);
   };
-  const end = (event) => {
-    if (event.pointerId !== undefined && event.pointerId !== e.pointerId) return;
+  const stop = () => {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", end);
     window.removeEventListener("pointercancel", end);
     window.removeEventListener("blur", end);
     document.body.classList.remove("dragging");
+    stopDrag = null;
+  };
+  const end = (event) => {
+    if (event.pointerId !== undefined && event.pointerId !== e.pointerId) return;
+    stop();
     // only explain it if that's where you dropped it, not for places you passed over
     if (drag.refused && event.clientY !== undefined && dropPlace(at(event)[1], drag.place).join(" ") === drag.refused) toast(drag.why);
     drag = null;
   };
+  stopDrag = () => { stop(); drag = null; };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", end);
   window.addEventListener("pointercancel", end);
@@ -1443,6 +1745,10 @@ function buildTop() {
     if (await command("/api/discard")) toast("Your changes were discarded.", ["Undo", () => command("/api/undo")]);
   });
   $("save").addEventListener("click", async () => { if (await command("/api/save")) toast("Saved."); });
+  $("save-all").addEventListener("click", async () => {
+    const count = now.library.filter((p) => p.unsaved).length;
+    if (await command("/api/save-all")) toast(`Saved ${count} panel${count === 1 ? "" : "s"}.`);
+  });
   $("on-mfd").addEventListener("click", () => post("/api/mfd/show", { on: status.mfd !== "showing" }).catch(report));
   // closing the page puts the MFD back to normal straight away (the editor notices by itself if this doesn't arrive)
   window.addEventListener("pagehide", () => {
@@ -1498,6 +1804,7 @@ async function start() {
     else $("stopped").hidden = false;
     return;
   }
+  id = info.id;
   use(info);
   if (!panel.buttons[selected]) selected = Object.keys(panel.buttons)[0] || "1";
   buildMfd();

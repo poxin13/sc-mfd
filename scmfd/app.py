@@ -24,7 +24,8 @@ from .keys import KeySender  # noqa: E402
 from .hangar import HangarStatus  # noqa: E402
 from .gamelog import GameLog  # noqa: E402
 from .lights import Lights, percent_to_level  # noqa: E402
-from .mirror import Mirror, PanelFile  # noqa: E402
+from .book import Book, panel_popup  # noqa: E402
+from .mirror import Mirror  # noqa: E402
 from .pages import MISL_CLEAR_INNER, CalPage, HSIPage, MenuPage, ShipPage, SysPage, TestPage, norm_label  # noqa: E402
 from .power import GameWatch, PowerRules, reached_menu  # noqa: E402
 from .render import (BASE, BLACK_MARK_PX, EDGE_LINE_PX, MARK_PX, Painter, apply_glow, inner_anchor, inner_edge_point, osb_anchor,  # noqa: E402
@@ -49,6 +50,7 @@ MONITOR_CHECK_S = 3.0   # how often to make sure the window is still on the MFD 
 # Measured: the MFD's encoder sends a click at most every ~60 ms. Gaps below this
 # (allowing for frame timing) mean the knob is being spun fast.
 KNOB_FAST_GAP_S = 0.11
+PANEL_GUARD_S = 0.25    # a panel's buttons do nothing for this long after it appears
 GLOW_MAX, GLOW_STEP = 1.6, 0.2  # CONT rocker range for the phosphor glow
 # DAY / NGT: button lights brighter / dimmer by this many percent; held down, it keeps going
 LIGHT_STEP, LIGHT_HOLD_S, LIGHT_REPEAT_S = 10, 0.5, 0.15
@@ -118,11 +120,19 @@ class Stopwatch:
 class App:
     def __init__(self, args, cfg=None, keys=None, store=None):
         """cfg = settings to use instead of config.json. keys = what to use instead of the real key sender.
-        store = where the saved panel is, to notice when it changes."""
+        store = where your panels are. Without one, the buttons come from cfg and there's only one panel."""
         self.args = args
         self.cfg = load_config(write_back=not args.snapshot) if cfg is None else cfg
-        self.style = styles.clean(self.cfg.get("style"))
         st = {} if args.snapshot else load_state()
+        self.profile = int(st.get("profile", 1)) if str(st.get("profile", 1)) in "123" else 1
+        self.book = Book(store, st.get("panels")) if store is not None else None
+        self.panel_id = self.panel_used = None      # the panel that's loaded, and what was in it
+        self.panel_guard = -1.0
+        if self.book is not None:
+            self.panel_id = self.book.at(str(self.profile))
+            self.panel_used = self.book.panels[self.panel_id]
+            panels.apply(self.panel_used, self.cfg)
+        self.style = styles.clean(self.cfg.get("style"))
         self.window_mode = bool(args.window)
         self.running = True
         self.t = 0.0
@@ -157,7 +167,6 @@ class App:
         self._ready_session = None       # the launch of Star Citizen that has reached its menu
         self._off_again = []             # when to send "off" again, see OFF_AGAIN_S
         self._knob_last, self._knob_dir = -9.0, 0
-        self.profile =int(st.get("profile", 1)) if str(st.get("profile", 1)) in "123" else 1
         self.profile_pages = {int(k): v for k, v in st.get("profile_pages", {}).items() if k in ("1", "2", "3")}
         self.popup = None
         self.osb_flash = (0, -1.0)
@@ -173,7 +182,6 @@ class App:
         self.mon = None
         self.hwnd = None
         self._dirty_at = None
-        self.panel_file = PanelFile(store) if store is not None else None
         self.mirror = None             # Show on MFD, if there's an MFD to show it on
         self.mirroring = False         # is the editor's preview on the MFD?
         self._mirror_no = self._mirror_image = self._mirror_view = None
@@ -215,8 +223,10 @@ class App:
         if self.game_tlm is not None and not self.args.snapshot:
             self.game_tlm.start()
         self.pages = {cls.name: cls(self) for cls in (MenuPage, HSIPage, SysPage, ShipPage, TestPage, CalPage, MapWizard)}
-        first = "MAP" if self.args.map else self.profile_pages.get(self.profile) or self.profile_cfg(self.profile)["home"]
-        self.goto(first)
+        if self.args.map:
+            self.goto("MAP")
+        else:
+            self.go_home()
 
     def open_display(self):
         if self.args.snapshot:
@@ -442,6 +452,81 @@ class App:
             self.tray.show(f"SC MFD - {self._status()}", self.tray_menu(), on)
 
     # ---- saved panels and Show on MFD ------------------------------------------------
+    def go_home(self):
+        """This switch position's panel. (Without saved panels, it's the page the position showed last.)"""
+        if self.book is not None:
+            self.show_panel(self.book.at(str(self.profile)), quiet=True)
+        else:
+            self.goto(self.profile_pages.get(self.profile) or self.profile_cfg(self.profile)["home"])
+
+    def show_panel(self, panel_id, quiet=False):
+        """Show one of your panels. Nothing carries over from the last one: held keys are let go, and prompts, menus
+        and messages are cancelled. Its buttons do nothing for a moment, so a press that was meant for the last
+        panel can't set off one on this panel."""
+        ship = self.pages["SHIP"]
+        if panel_id != self.panel_id or self.page is not ship:
+            self.osb_flash = self.inner_flash = (0, -1.0)
+            self.panel_guard = self.t + PANEL_GUARD_S
+        self._load_panel(panel_id)
+        if self.page is not ship:
+            self.goto("SHIP")
+        if not quiet:
+            self.popup_panel()
+        self.mark_dirty()
+
+    def _load_panel(self, panel_id):
+        """Get a panel ready. SHIP shows it, whichever page is up now."""
+        panel = self.book.panels[panel_id]
+        if panel_id != self.panel_id:
+            self.pages["SHIP"].forget()
+        if (panel_id, panel) != (self.panel_id, self.panel_used):
+            self.panel_id, self.panel_used = panel_id, panel
+            self.use_panel(panel)
+
+    def popup_panel(self):
+        self.popup_text(panel_popup(self.profile, self.panel_used["name"], self.book.place(str(self.profile))))
+
+    def open_panel(self, panel_id):
+        """Open any of your panels, from a button or MENU. Moving the switch or using SYM goes back."""
+        if self.book is None or panel_id not in self.book.panels:
+            self.popup_text("PANEL NOT FOUND" if panel_id else "NO PANEL CHOSEN")
+            return
+        self.book.open(str(self.profile), panel_id)
+        self.show_panel(panel_id)
+
+    def put_here(self, panel_id):
+        """Put a panel on this switch position, in place of the one it's showing. Saved straight away."""
+        try:
+            self.book.put_here(str(self.profile), panel_id)
+        except (OSError, ValueError) as e:
+            log.error("couldn't put %s on position %d: %s", panel_id, self.profile, e)
+            self._follow_book()
+            self.popup_text("COULDN'T SAVE THAT", 2.5)
+            return
+        log.info("put %s on switch position %d", panel_id, self.profile)
+        self.show_panel(panel_id, quiet=True)
+        self.popup_text(f"{self.panel_used['name']}\nIS NOW ON {self.profile}", 2.5)
+
+    def step_panel(self, by):
+        """SYM: the next or previous panel on this position. From another page, it just goes back to the panel."""
+        position = str(self.profile)
+        on_panel = self.page is self.pages["SHIP"]
+        self.show_panel(self.book.step(position, by) if on_panel else self.book.at(position))
+
+    def _follow_book(self):
+        """Something changed in your library, or on the switch."""
+        panel_id = self.book.at(str(self.profile))
+        same = panel_id == self.panel_id
+        if same and self.book.panels[panel_id] == self.panel_used:
+            return
+        log.info("your panels changed, so the MFD is using the new version")
+        if self.page is self.pages["SHIP"] and not same:
+            self.show_panel(panel_id, quiet=self.mirroring)
+            return
+        self._load_panel(panel_id)
+        if self.page is self.pages["SHIP"] and not self.mirroring:
+            self.popup_text("PANEL UPDATED")
+
     def use_panel(self, panel):
         """Use a changed panel straight away."""
         panels.apply(panel, self.cfg)
@@ -690,8 +775,16 @@ class App:
         if n not in (1, 2, 3) or n == self.profile:
             return
         self.profile = n
+        if self.book is not None:
+            panel_id = self.book.go(str(n))
+            if self.page.exclusive:
+                self._load_panel(panel_id)
+            else:
+                self.show_panel(panel_id, quiet)
+            self.mark_dirty()
+            return
         if not self.page.exclusive:
-            self.goto(self.profile_pages.get(n) or self.profile_cfg(n)["home"])
+            self.go_home()
         if not quiet:
             self.popup_text(f"PROFILE {n} · {self.profile_cfg(n)['name']}")
         self.mark_dirty()
@@ -712,6 +805,8 @@ class App:
     # ---- navigation -----------------------------------------------------------
     def goto(self, name, remember=True):
         page = self.pages.get(name) or self.pages["MENU"]
+        if self.book is not None and page is self.pages["SHIP"]:
+            self._load_panel(self.book.at(str(self.profile)))         # always this switch position's panel
         if self.page is not None and page is not self.page:
             self.page.on_leave()
             if not self.page.transient:
@@ -724,11 +819,18 @@ class App:
 
     def press_inner(self, i):
         """One of the 16 inner buttons in the gaps. Pages decide what they do."""
+        misl = i == MISL_CLEAR_INNER and self._misl_button()
+        if not misl and self._too_soon():
+            return
         self.inner_flash = (i, self.t)
-        if i == MISL_CLEAR_INNER and self._misl_button():
+        if misl:
             self.misl_ignored = True
             return
         self.page.on_inner(i)
+
+    def _too_soon(self):
+        """The panel has only just appeared, so this press was probably meant for the last one."""
+        return self.page is self.pages["SHIP"] and self.t < self.panel_guard
 
     def _update_alerts(self):
         annun = self.tel.annun if self.tel.live else {}
@@ -751,14 +853,17 @@ class App:
         return self.misl_alert and not self.page.exclusive and MISL_CLEAR_INNER not in self.page.inner_labels()
 
     def press_osb(self, n):
+        menu = n == 18 and self.page.menu_button and 18 not in self.page.labels()
+        if not menu and self._too_soon():
+            return
         self.osb_flash = (n, self.t)
-        if n == 18 and self.page.menu_button and 18 not in self.page.labels():
+        if menu:
             self.goto("MENU")
         else:
             self.page.on_osb(n)
 
     def finish_mapping(self):
-        self.goto(self.profile_pages.get(self.profile) or self.profile_cfg(self.profile)["home"])
+        self.go_home()
         self.sync_held()
 
     def cancel_mapping(self):
@@ -818,14 +923,20 @@ class App:
         if kind == "disconnected":
             self.popup_text("MFD DISCONNECTED")
             if self.page.name == "MAP" and not self.page.done:
-                self.goto(self.profile_cfg(self.profile)["home"])
+                self.go_home()
             return
         if self.mirroring and kind == "button":
             act = self.hw.button_action(e[1])
             if act and act.startswith(("osb", "inner")):
                 self.mirror.button(act[3:] if act.startswith("osb") else f"i{act[5:]}", e[2])
+            elif act in ("sym_up", "sym_down") and self.book is not None:
+                if e[2]:
+                    self.mirror.step(-1 if act == "sym_up" else +1)       # the next panel in the editor
             elif act:
+                before = self.profile
                 self.do_action(act, e[2], quiet=True)       # the knob, CONT, lights and switches still work
+                if self.profile != before:
+                    self.mirror.position(self.profile)
             return
         page = self.page
         if page.raw_input:
@@ -876,8 +987,11 @@ class App:
         elif act in ("cont_up", "cont_down"):
             if down:
                 self.step_glow(+1 if act == "cont_up" else -1)
+        elif act in ("sym_up", "sym_down") and self.book is not None and not self.page.raw_input:
+            if down:
+                self.step_panel(-1 if act == "sym_up" else +1)
         elif down:
-            self.popup_text(act.upper().replace("_", " "), 0.8)  # spare (SYM/GAIN) for now
+            self.popup_text(act.upper().replace("_", " "), 0.8)  # GAIN is spare for now (TEST shows SYM too)
 
     def sync_held(self):
         """Apply the current position of latching switches (on connect / after mapping)."""
@@ -904,7 +1018,7 @@ class App:
         """Keyboard shortcuts (window preview, or whenever the window has focus)."""
         if key == pygame.K_ESCAPE:
             if self.page.name == "MAP":
-                self.goto(self.profile_cfg(self.profile)["home"])
+                self.go_home()
             elif self.window_mode:
                 self.quit()
             return
@@ -970,12 +1084,8 @@ class App:
             elif self.t >= when:
                 self.step_lights(step)
                 self._light_repeat[2] = self.t + LIGHT_REPEAT_S
-        new = self.panel_file.poll() if self.panel_file is not None else None
-        if new is not None:
-            log.info("the saved panel changed, so the MFD is using the new one")
-            self.use_panel(new)
-            if not self.mirroring:
-                self.popup_text("PANEL UPDATED")
+        if self.book is not None and self.book.poll():
+            self._follow_book()
         self.tel.update(dt)
         self.page.update(dt)
         self._update_alerts()
@@ -1005,6 +1115,8 @@ class App:
         }
         if self.backlight is not None:
             state["backlight"] = self.backlight
+        if self.book is not None:
+            state["panels"] = dict(self.book.current)
         save_state(state)
 
     # ---- drawing --------------------------------------------------------------

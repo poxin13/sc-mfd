@@ -67,7 +67,8 @@ try:
     state = ask("GET", "/api/state")[1]
     state["panel"]["buttons"]["11"]["label"] = "UNSAVED"
     status, reply = ask("POST", "/api/panel", {"rev": state["rev"], "panel": state["panel"]})
-    assert status == 200 and reply["unsaved"] and not (folder / "panels").exists()
+    saved = lambda: json.loads((folder / "panels" / "ship.json").read_text(encoding="utf-8"))      # noqa: E731
+    assert status == 200 and reply["unsaved"] and saved()["buttons"]["11"]["label"] != "UNSAVED", "not saved"
     # straight away, before the older one has had time to keep the change in a file
 
     second = open_editor(newer)
@@ -77,7 +78,7 @@ try:
     assert ask("GET", "/api/ping")[1]["build"] != old_build
     state = ask("GET", "/api/state")[1]
     assert state["panel"]["buttons"]["11"]["label"] == "UNSAVED" and state["unsaved"], "unsaved changes are kept"
-    assert "unsaved changes from last time" in state["message"] and not (folder / "panels").exists()
+    assert "unsaved changes from last time" in state["message"] and saved()["buttons"]["11"]["label"] != "UNSAVED"
     print("a newer version replaces an older one, and keeps its unsaved changes")
 
     # the same version again: it just opens the one that's running

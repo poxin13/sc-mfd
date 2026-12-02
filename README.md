@@ -16,9 +16,11 @@ It works offline, and closes by itself about 10 minutes after you close the page
 
 | Part | What you can do |
 |---|---|
+| **Your panels** | Above the preview, on the MFD's 1/2/3 switch. Click one to edit it, **⇄** to swap it, or **+** to add another. See [Your panels and the switch](#your-panels-and-the-switch). |
 | **Edit buttons** | Click a button, or its words on the screen. Change its words, message, keys, type, status light, color and arrow style. Add a preset to an empty button, or make your own. |
 | **Show it** | Plays what the selected button does. You can keep editing while it plays. |
 | **Try buttons** | Press and hold the buttons. A made-up ship reacts, and you can see what the MFD would send. |
+| **Panels** | Name, copy or delete a panel, add a new one, or put back a deleted one |
 | **Widgets** | What's in the middle of the screen. [Drag them on the preview](#widgets), or use the arrows. |
 | **Style** | How + and -, button marks and groups look. Each picture is drawn by the app. |
 | **Colors** | Built-in and [your own color sets](#your-own-color-sets), plus preview-only glow and brightness |
@@ -27,8 +29,38 @@ It works offline, and closes by itself about 10 minutes after you close the page
 | **Show on MFD** | Shows the preview on the MFD too. See [Show on MFD](#show-on-mfd). |
 
 Every change shows straight away. **Save** keeps it, **Undo** and **Redo** step through changes, and **Discard** goes
-back to the last saved version. Unsaved changes come back next time, even after a crash. "Things to check" points out
-problems such as duplicate keys, labels that overlap, colors that are hard to read, or a panel without warnings.
+back to the last saved version. Each panel has its own, and an amber dot means it has unsaved changes. **Save all**
+saves every panel. Unsaved changes come back next time, even after a crash. "Things to check" points out problems such
+as duplicate keys, labels that overlap or run into a widget, colors that are hard to read, or a panel without warnings.
+
+### Your panels and the switch
+
+You can save up to **30 panels**, and choose which ones are on each position of the MFD's 1/2/3 switch. Your panel
+starts on **1**, with blank ones on **2** and **3**. New panels can be blank, a copy of another one, your original
+panel, or the usual layout without keys.
+
+**You can swap panels at any time**, and it's saved straight away. A panel that's taken off the switch stays in your
+library. A position can have up to 10 panels, and a panel can be on more than one position. Each position always has
+at least one.
+
+| On the MFD | What it does |
+|---|---|
+| **1/2/3 switch** | Shows that position's panel. Each position remembers the last one you used. |
+| **SYM** | The next or previous panel on this position. From another page, or a panel you opened, it goes back to this position's panel. |
+| **MENU, then press a panel** | Opens it, until you move the switch or use SYM |
+| **MENU, then hold a panel** (about a second) | Puts it on the position you're on, instead of the one that's there now. This works in game too. |
+| **A button that opens a panel** | Opens that panel. It's lit while that panel is showing. |
+
+- **Nothing carries over when the panel changes.** Keys being held are let go, and prompts and menus are cancelled, so
+  EJECT always asks again. **For the first quarter of a second, the new panel's buttons do nothing**, in case you were
+  still pressing one on the last panel. MENU and MISL CLR always work.
+- **Panels never change by themselves**, except if you swap or delete the one that's showing, such as in the editor.
+- **A button that opens a panel never sends anything**, so it works on foot and while the game isn't active.
+- **Buttons that Star Citizen reads itself, such as Repair all, work on every panel**, even blank ones, because the
+  game sees the MFD's buttons directly. "Things to check" tells you if you use one for something else.
+- **Deleted panels can be put back** from **Recently deleted**, with any unsaved changes. A new panel never gets a
+  deleted one's ID, so a button can't open the wrong panel.
+- **Use on every panel** copies a panel's colors or style to all the others. You can undo it, and you still need to save.
 
 ### Widgets
 
@@ -70,7 +102,7 @@ sends anything**, so it works on foot and while the game isn't active. Its time 
 
 ### Your own color sets
 
-Change any colors, then choose **Save as a new set** and name it. **Match Softer and Dim to Main** works out those two
+These work on any panel. Change any colors, then choose **Save as a new set** and name it. **Match Softer and Dim to Main** works out those two
 colors from your main one, so a new set can start from a single color.
 
 - **You can update, rename or delete your own sets.** Updating and deleting can be undone from the message that appears.
@@ -82,13 +114,15 @@ colors from your main one, so a new set can start from a single color.
 The MFD shows exactly what the preview shows, including GEAR and VTOL moving. It turns on if it was off.
 
 - **Press a button on the MFD** to choose it in the editor, or to try it in **Try buttons**.
+- **The 1/2/3 switch and SYM choose the panel you're editing.** The MFD follows its switch too, for when you finish.
 - **Nothing is sent to the game.** The MFD only gets pictures, so unsaved changes never reach the code that sends keys.
-- **The knob, CONT, DAY/NGT and the 1/2/3 switch still work.** Pushing the knob turns the MFD off, and Show on MFD too.
+- **The knob, CONT and DAY/NGT still work.** Pushing the knob turns the MFD off, and Show on MFD too.
 - **It can't be used while Star Citizen is running**, while you're mapping buttons, or when calibration isn't saved.
 - **It goes back to normal** if Star Citizen starts, the page or editor closes, or either one stops responding. A browser that
   crashes can take up to 75 seconds to notice. It never turns itself back on.
 
-When you **save**, the MFD uses your new panel straight away, even in game. A panel that can't be read is never used.
+When you **save**, the MFD uses your new version straight away, even in game. Changes to other panels never interrupt
+the one that's showing. If a panel can't be read, the MFD keeps the version it has.
 
 ## Try it on your MFD
 
@@ -102,8 +136,9 @@ its settings or its sign-in task.**
 - **If this version doesn't start properly**, your original app is started again, if it was running before.
 - It won't switch while Star Citizen is running, but you can go back at any time.
 
-Otherwise it works like your original app, with the panel you've saved in the editor (or the one you started with, if
-you haven't saved yet). The tray menu also has **Open the panel editor**.
+Otherwise it works like your original app. Your panel is on switch position 1, with blank ones on 2 and 3, until you
+change them. The first time it or the editor starts, it adds those to your library. MENU's HSI and SYS pages are now
+on the bottom buttons, to make room for your panels. The tray menu also has **Open the panel editor**.
 
 ## Behavior can't be edited away
 
@@ -114,20 +149,25 @@ because everyone's are different.
 
 ## Your files
 
-Everything of yours is in `my-setup\`, which isn't part of the app and is never uploaded. Each file is only ever
-written by one program, so the editor and the MFD app can't overwrite each other's changes.
+Everything of yours is in `my-setup\`, which isn't part of the app and is never uploaded. After the first start, each
+file is only written by one program, so the editor and the MFD app can't overwrite each other's changes. The only
+exception is `switch.json`, because you can swap panels in both. Each program checks for the newest version before
+changing it. If the switch was just changed somewhere else, the editor shows you that first, and never overwrites it.
 
 | File | What it is | Written by |
 |---|---|---|
-| `panels\ship.json` | Your saved panel | editor |
+| `panels\` | Your saved panels, one file each. `ship.json` is the first. | editor |
+| `switch.json` | Which panels are on each switch position | editor and MFD app |
 | `colors.json` | Your own color sets | editor |
 | `original\ship.json` | The panel you started with, if it came from older settings. It's never changed. | once |
-| `older\` | The last 20 saved versions, and any file that couldn't be read | editor |
-| `draft.json` | Changes you haven't saved yet | editor |
+| `older\` | The last 20 saved versions of each panel, deleted panels, and copies of any files that couldn't be read | either one |
+| `drafts\` | Changes you haven't saved yet, one file for each panel | editor |
 | `editor-settings.json` | The joystick shade | editor |
 | `config.json` | Everything that isn't part of a panel, such as calibration and power settings | MFD app |
-| `state.json` | Brightness, glow, button lights, and the page for each switch position | MFD app |
+| `state.json` | Brightness, glow, button lights, and the last panel used on each switch position | MFD app |
 | `scmfd.log`, `editor.log` | What each program did last time it ran. Opening the editor again doesn't erase its log. | each one |
+
+If a panel can't be read when a program starts, its newest readable older version is used, and the unreadable file is kept.
 
 To start with a panel from older settings: `python -m scmfd.editor --start-from FOLDER`. If `config.json` still has its
 own buttons and you don't have a panel yet, the MFD app turns them into one. If it can't, it leaves the file alone.
@@ -145,11 +185,12 @@ own buttons and you don't have a panel yet, the MFD app turns them into one. If 
 ```
 scmfd/
   editor.py     the editor: web server, drafts, undo, saving and Show on MFD's pictures
+  book.py       your panels on the MFD: which are on each position, which is showing, and noticing changes
   preview.py    the live preview: the app's drawing code with a made-up ship
-  mirror.py     the MFD app's side of Show on MFD, and noticing saved panels
+  mirror.py     the MFD app's side of Show on MFD
   layout.py     where widgets go: sizes, areas and rules, without any drawing
   widgets.py    draws the widgets
-  panel.py      the panel format: checking, presets, warnings, color sets and files
+  panel.py      the panel format: checking, presets, warnings, color sets, and all the files above
   presets.json  the presets
   styles.py     the style choices
   trial.py      finds the original app while you're trying this version
@@ -157,13 +198,17 @@ scmfd/
   (the rest)    the MFD app
 switch.ps1      switches between this version and the original
 tests/          run each with python
-  test_panel.py, test_preview.py, test_editor.py    the editor
+  test_panel.py, test_preview.py, test_editor.py    panels and the editor
+  test_library.py   your library, the switch, broken files, and two programs changing things at once
+  test_panels.py    changing panels on the MFD: nothing carries over, SYM, MENU, and buttons that open a panel
+  test_editor_panels.py    the editor with several panels, and changes made on the MFD at the same time
   test_widgets.py   widgets never draw outside their own space, and the stopwatch never sends anything
   test_mirror.py    Show on MFD, saved panels, the tray menu, and running one app at a time
   test_start.py     starts the whole app, and uses Show on MFD with the real editor
   test_switch.py    switching, with stand-ins for both apps (takes about 2 minutes)
   test_update.py    a newer editor replacing an older one
-  check_my_panel.py    compares a panel that's been through the editor with an earlier record
+  check_my_panel.py    compares a panel that's been through the editor with an earlier record, then again with a
+                       library, after showing other panels
 ```
 
 **After changing how the app starts, always run `test_start.py`.** The other tests set up one part at a time, so they
@@ -174,7 +219,7 @@ packages in `requirements.txt`.
 
 ## Not here yet
 
-- More than one panel, the 1/2/3 switch, SYM and GAIN
+- A use for GAIN
 - Styles for location and status, temperature and alert borders
 - Choosing where widgets go from left to right (they're always centered)
 - Finding your keys from Star Citizen's keybinds (it will only ever read them)

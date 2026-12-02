@@ -64,6 +64,42 @@ assert P.clean(dict(BASE, buttons={"11": {"label": " a  b \r\n c ", "keys": " RA
     "label": "A B\nC", "keys": "ralt+l"}
 print("what's allowed: anything else is refused, and the message says which button")
 
+# ---- buttons that open a panel
+opens = P.clean_button({"label": "mining", "open": "panel-4", "keys": "ralt+x", "state": "gear", "on_foot": True, "color": [1, 2, 3]}, "x")
+assert opens == {"label": "MINING", "keys": "", "open": "panel-4", "color": [1, 2, 3]}, "it never has keys or a status light"
+assert P.combos(opens) == [] and P.clean_button(opens, "x") == opens and P.clean_button({"label": "A", "open": ""}, "x")["open"] == ""
+for change in (button(open=5), button(open="../ship"), button(open="Ship"), button(open=["ship"]), button(open="con"), button(open=True),
+               button(open="ship", action="stopwatch"), button(open="ship", confirm=True), button(open="", confirm="off"),
+               button(open="ship", hold="MAX"), button(open="", choices=["a", "b"]), button(open="ship", in_game=True),
+               button(open="ship", preset="eject")):
+    refused(change, "button 11")
+refused(lambda d: d.update(name="N" * (P.MAX_PANEL_NAME + 1)))
+assert P.clean(dict(BASE, name="n" * P.MAX_PANEL_NAME))["name"] == "N" * 12 and P.clean(dict(BASE, name=" "))["name"] == "PANEL"
+empty = P.blank("panel 2", p)
+assert empty["name"] == "PANEL 2" and P.is_blank(empty) and not P.is_blank(p) and P.check(empty) == []
+assert (empty["colors"], empty["style"]) == (p["colors"], p["style"]) and empty["colors"] is not p["colors"]
+for change in ({"buttons": BASE["buttons"]}, {"widgets": {"top": [{"type": "ship"}], "middle": [], "bottom": []}}):
+    assert not P.is_blank(P.clean(dict(empty, **change)))
+library = {"ship": P.clean(dict(BASE, buttons={"16": {"label": "REPAIR\nALL", "in_game": True}})), "panel-2": empty}
+
+
+def notes(buttons, panels=library):
+    mine = P.clean(dict(empty, name="MINE", buttons=buttons, widgets={"top": [], "middle": [{"type": "warnings"}], "bottom": []}))
+    return [(n["where"], n["text"]) for n in P.check(mine, None if panels is None else dict(panels, me=mine))]
+
+
+assert notes({"5": {"label": "A", "open": "panel-2"}, "6": {"label": "B", "open": "panel-2"}}) == [], "two can open the same one"
+assert notes({"5": {"label": "A", "open": ""}}) == [("button 5", "A needs a panel to open.")]
+assert notes({"5": {"label": "A", "open": "panel-9"}}) == [("button 5", "A opens a panel that's been deleted.")]
+assert notes({"5": {"label": "A", "open": "panel-9"}}, None) == []
+assert notes({"16": {"label": "A", "keys": "f5"}}) == [
+    ("button 16", "Star Citizen reads button 16 itself on every panel, so this also does REPAIR ALL. Use a different button.")]
+assert notes({"16": {"label": "FIX", "in_game": True}, "15": {"label": "A", "keys": "f5"}}) == []
+same = dict(library, me=P.clean(dict(empty, name="ship")))
+assert [(n["where"], n["text"]) for n in P.check(same["me"], same)] == [("panels", "Another panel is called SHIP too.")]
+assert P.check(same["panel-2"], same) == []
+print("buttons that open a panel: checked, and you're told about buttons Star Citizen reads itself")
+
 # ---- groups
 for groups in ([["1"]], [["1", "1"]], [["1", "11"]], [["6", "7"]], [["16", "17"]], [["1", "18"]], [["1", "i16"]], ["12"],
                [[1, 2]], [["1", "2"], ["2", "3"]], [["1", "3"], ["i1", "2"]], [["1", "2"]] * 2, [["i1", "01"]], [["1", "2"]] * 11):
@@ -72,7 +108,7 @@ assert P.clean(dict(BASE, groups=[["2", "1"], ["i2", "3"], ["12", "i9"]]))["grou
 print("groups: one side only, no overlaps, always top to bottom")
 
 # ---- presets
-assert len({p["id"] for p in P.PRESETS}) == len(P.PRESETS) == 25
+assert len({p["id"] for p in P.PRESETS}) == len(P.PRESETS) == 26
 for preset in P.PRESETS:
     b = preset["button"]
     assert "keys" not in b and not any(b.get("choices", [])), "presets never come with keys"
@@ -85,7 +121,7 @@ assert len(start["buttons"]) == 24 and start["groups"] == P.STARTER_GROUPS
 assert not any(c for b in start["buttons"].values() for c in P.combos(b)), "a new panel has no keys"
 assert all("needs" in n["text"] for n in P.check(start)) and len(P.check(start)) == 23
 assert not config.DEFAULTS["sc_keys"]["buttons"] and not config.DEFAULTS["ship_page"]["groups"], "nobody gets anyone else's keys"
-print("presets: 25, none has keys, EJECT always needs two presses, and new panels have no keys")
+print("presets: 26, none has keys, EJECT always needs two presses, and new panels have no keys")
 
 # ---- the order never changes, whatever order the browser sends
 order = list(P.starter()["buttons"])
@@ -183,8 +219,12 @@ with tempfile.TemporaryDirectory() as tmp:
     for junk in (b"", b"{", b"[]", b"\xff\xfe", b'{"format": 9}'):
         store.path.write_bytes(junk)
         panel, message = store.load()
-        assert panel == first and "couldn't be read" in message, junk
+        assert panel == versions[-2] and "couldn't be read" in message and "saved before it" in message, junk
         assert any(f.read_bytes() == junk for f in store.older.glob("unreadable*.json")), "the unreadable file is kept"
+    for f in store._versions("ship"):
+        f.unlink()
+    panel, message = store.load()
+    assert panel == first and "started with" in message, "with nothing else left, it's the one you started with"
     assert store.original_path.read_bytes() == original
     # your own color sets
     good = {"name": " Night   red ", "colors": P.THEMES["Teal"]}

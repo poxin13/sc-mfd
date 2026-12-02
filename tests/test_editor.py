@@ -80,8 +80,8 @@ def checks(editor, folder):
         pass
     finally:
         other.close()
-    everything = ["/api/state", "/api/frame?after=-1", "/api/pictures?kind=marks", "/api/ping", "/api/mfd/picture?have=-1"]
-    posts = [*E.Editor.POST, "/api/mfd/show", "/api/mfd/button", "/api/stop"]
+    everything = [*E.Editor.GET, "/api/frame?after=-1", "/api/pictures?kind=marks", "/api/ping", "/api/mfd/picture?have=-1"]
+    posts = [*E.Editor.POST, *E.Editor.FROM_MFD, "/api/mfd/show", "/api/stop"]
     paths = [("GET", p) for p in everything] + [("POST", p) for p in posts]
     before = get("/api/state")[1]["rev"]
     site = f"http://127.0.0.1:{port}"
@@ -178,22 +178,19 @@ def checks(editor, folder):
     # ---- unsaved changes, saving and discarding
     store = P.Store(folder)
     time.sleep(E.DRAFT_SAVE_S + 1.2)
-    draft = P.Store.read(folder / "draft.json")
-    assert draft["buttons"]["11"]["label"] == "B" and not store.path.exists(), "kept, but not saved"
+    draft = P.Store.read(store.draft_file("ship"))
+    assert draft["buttons"]["11"]["label"] == "B" and store.read(store.path) == start, "kept, but not saved"
     state = post("/api/discard", {"rev": state["rev"]})[1]
     assert state["panel"] == start and not state["unsaved"] and state["can_undo"]
     state = post("/api/undo")[1]
     assert state["panel"]["buttons"]["11"]["label"] == "B" and state["unsaved"], "discarding can be undone"
     status, state = post("/api/save", {"rev": state["rev"]})
     assert status == 200 and not state["unsaved"] and store.load()[0]["buttons"]["11"]["label"] == "B"
-    assert not (folder / "draft.json").exists() and not store.older.exists()
+    assert not store.draft_file("ship").exists()
     label("D")
     state = post("/api/save", {"rev": state["rev"]})[1]
-    assert [P.Store.read(f)["buttons"]["11"]["label"] for f in store.older.glob("ship *.json")] == ["B"]
-    state = post("/api/original")[1]
-    assert state["panel"] == start and state["is_original"] and state["unsaved"] and store.load()[0]["buttons"]["11"]["label"] == "D"
-    state = post("/api/undo")[1]
-    real, E.panels.Store.save = E.panels.Store.save, lambda self, panel: (_ for _ in ()).throw(PermissionError(13, "Permission denied"))
+    assert [P.Store.read(f)["buttons"]["11"]["label"] for f in store._versions("ship")] == ["GEAR", "B"]
+    real, E.panels.Store.save = E.panels.Store.save, lambda self, panel, pid: (_ for _ in ()).throw(PermissionError(13, "Permission denied"))
     label("E")
     status, reply = post("/api/save", {"rev": state["rev"]})
     E.panels.Store.save = real
@@ -398,12 +395,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "unsaved changes from last time" in state["message"] and state["unsaved"]
     assert session.everything()["message"] == "", "only said once"
     session.discard()
-    session.save_draft()
-    assert not (folder / "draft.json").exists()
+    session.save_draft("ship")
+    kept = P.Store(folder).draft_file("ship")
+    assert not kept.exists()
     for junk in (b"{", b"[]", b'{"format": 1, "buttons": {"18": {}}}'):
-        (folder / "draft.json").write_bytes(junk)
+        kept.write_bytes(junk)
         assert E.Session(P.Store(folder), *E.read_settings(folder)).draft == session.saved, "a damaged one is ignored"
-    (folder / "draft.json").unlink()
+    kept.unlink()
     print("closing: unsaved changes are kept and come back, and it stops listening")
 
     # it closes by itself once the page has been gone for a while

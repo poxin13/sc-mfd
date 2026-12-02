@@ -138,7 +138,8 @@ SITUATIONS = {
 
 
 class Preview:
-    def __init__(self, panel, cfg=None, state=None):
+    def __init__(self, panel, cfg=None, state=None, panel_id=None):
+        """panel_id: which of your panels this is, for buttons that open one."""
         logging.getLogger("scmfd.pages").setLevel(logging.WARNING)      # it logs "sent", but nothing is
         for module in (app_mod, pages, wizard, config, panels):
             module.save_config = _never
@@ -167,6 +168,10 @@ class Preview:
         self.app.goto("SHIP", remember=False)
         self.page = self.app.page
         self.panel = panel
+        self.app.panel_id = panel_id
+        self.app.open_panel = self._open_panel
+        self.name_of = lambda panel_id: None       # the editor replaces these two
+        self.on_open = lambda panel_id: None       # (you opened a panel with one of its buttons)
         self.situation, self.demo = "flying", None
         self.steps, self.step_no, self.step_left, self.text = [], 0, 0.0, ""
         self.down = {}                    # button held down -> for how long
@@ -197,6 +202,36 @@ class Preview:
             self.show("flying")
         elif self.demo is None and not self.can_show(self.situation):
             self.show("flying")
+
+    def switch_panel(self, panel_id, panel, popup=""):
+        """Show a different panel, exactly as the MFD would: nothing carries over, and its buttons do nothing for
+        a moment. The made-up ship stays as it is, unless something was playing."""
+        self.let_go()
+        app = self.app
+        self.page.forget()
+        self.keys.events.clear()
+        app.osb_flash = app.inner_flash = (0, -1.0)
+        app.panel_guard = app.t + app_mod.PANEL_GUARD_S
+        app.panel_id = panel_id
+        playing = self.demo is not None or len(self.steps) > 1
+        if self.demo is not None:
+            self.situation = "flying"
+        self.set_panel(panel)
+        if playing:
+            self.show(self.situation)
+        app.popup = None
+        if popup:
+            app.popup_text(popup)
+
+    def _open_panel(self, panel_id):
+        """A button that opens a panel. In "Show it", it only says which one."""
+        name = self.name_of(panel_id)
+        if name is None:
+            self.app.popup_text("PANEL NOT FOUND" if panel_id else "NO PANEL CHOSEN")
+        elif self.yours:
+            self.on_open(panel_id)
+        else:
+            self.app.popup_text(name)
 
     def view(self, glow=None, brightness=None):
         self.app.glow = self._number(glow, self.app.glow, 0.0, app_mod.GLOW_MAX)
@@ -433,6 +468,10 @@ class Preview:
                     (2.0, "Another press stops it", lambda: self.tap(key)),
                     (2.0, "Keep it down for a second to reset it", lambda: self.press(key)),
                     (1.0, "Reset", lambda: self.press(key, False))]
+        if "open" in b:
+            name = self.name_of(b["open"])
+            return [(0.8, "Ready", None), (2.2, f"Pressed: it opens {name}" if name else "It doesn't have a panel to open yet"
+                                           if not b["open"] else "Its panel has been deleted", lambda: self.tap(key))]
         if b.get("in_game"):
             return [(1.5, "The game reads this button itself", lambda: self.tap(key)), (1.0, "", None)]
         if missing:
@@ -562,6 +601,13 @@ class Preview:
             r = rects[a]
             if sides[a] in "LR" and max(r.right if sides[a] == "L" else 0, S - r.left if sides[a] == "R" else 0) > S * 0.19:
                 notes.append({"where": f"button {a}", "text": f"{names[a]} may run into the middle. Try shorter words, or two lines."})
+        for _, _, item, top, bottom in layout.arrange_all(self.panel["widgets"]):
+            width = layout.size_of(item)[1]
+            box = pygame.Rect(round(S * (0.5 - width / 2)), round(S * top), round(S * width), round(S * (bottom - top)))
+            for key, r in rects.items():
+                if sides[key] in "TB" and key != "18" and r.inflate(-p.px(12), -p.px(4)).colliderect(box):
+                    notes.append({"where": f"button {key}", "text": f"{names[key]} runs into the {layout.KINDS[item['type']].title} "
+                                                                    "widget. Try fewer lines, or move the widget."})
         return {k: [r.x / S, r.y / S, r.w / S, r.h / S] for k, r in rects.items()}, notes
 
     def widget_places(self):

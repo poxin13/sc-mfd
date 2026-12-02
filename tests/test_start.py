@@ -138,6 +138,7 @@ def look_after(secs=3.0):
             show_on_mfd(app)
         else:
             time.sleep(secs)
+        assert app.page is app.pages["SHIP"] and app.panel_id == "ship" and app.profile == 1, "it starts on your panel"
         results["pid"] = (folder / "scmfd.pid").read_text()
         results["threads"] = {t.name for t in threading.enumerate() if t.is_alive()}
         results["on"], results["ready"] = app.power.on, bool(app._game_ready())
@@ -200,6 +201,30 @@ def show_on_mfd(app):
         ask("POST", "/api/save", {"rev": reply["rev"]})
         assert wait(lambda: app.pages["SHIP"].binds[11][0] == "WHEELS"), "saved ones do"
         assert app.mirroring
+
+        # the switch, with the real app and the real editor as two separate programs
+        changes = lambda: ask("GET", "/api/changes")[1]      # noqa: E731
+        app.cfg["controls"]["buttons"].update({"47": "profile_1", "46": "profile_2", "45": "profile_3"})
+        press("profile_2")
+        assert wait(lambda: changes()["id"] == "panel-2") and app.profile == 2, "the MFD's switch chooses the panel in the editor"
+        press("profile_1")
+        assert wait(lambda: changes()["id"] == "ship") and app.profile == 1
+        ask("POST", "/api/mfd/show", {"on": False})
+        assert wait(lambda: not app.mirroring) and app.page.name == "SHIP" and app.panel_id == "ship"
+        press("osb18")
+        assert app.page.name == "MENU"
+        app.on_input(("button", app.hw.buttons_for("osb2")[0], True))
+        time.sleep(1.5)
+        app.on_input(("button", app.hw.buttons_for("osb2")[0], False))
+        assert app.panel_id == "panel-2" and app.page.name == "SHIP", "holding it in MENU puts it on 1"
+        assert wait(lambda: changes()["switch"]["1"] == ["panel-2"]), "and the editor sees it"
+        assert ask("POST", "/api/switch", {"position": "1", "was": ["ship"], "ids": ["panel-3"]})[0].status == 409, "never undone by mistake"
+        assert ask("POST", "/api/switch", {"position": "1", "was": ["panel-2"], "ids": ["ship"], "open": "ship"})[0].status == 200
+        assert wait(lambda: app.panel_id == "ship" and app.page.name == "SHIP"), "swapped back in the editor, and the MFD follows"
+        assert app.pages["SHIP"].binds[11][0] == "WHEELS" and not sent
+        assert ask("POST", "/api/mfd/show", {"on": True})[1] == {"mfd": "showing"}
+        assert wait(lambda: app.mirroring)
+        results["swapped"] = True
         editor.kill()                          # as if it had crashed
         assert wait(lambda: not app.mirroring), "the MFD goes back to normal"
         time.sleep(0.5)
@@ -226,7 +251,7 @@ expect_on = results["ready"] or CASE in ("run.bat", "new setup", "show on mfd")
 assert results["on"] == expect_on, (CASE, results["ready"])
 power = [v for c, v in results["commands"] if c == S.POWER]
 if CASE == "show on mfd":
-    assert results["showed"] and power[0] == S.OFF and S.ON in power
+    assert results["showed"] and results["swapped"] and power[0] == S.OFF and S.ON in power
 else:
     assert power and set(power) == {S.ON if expect_on else S.OFF}, (power, "always sent, even if it says so already")
     assert results["writes"][-1] == L.report(L.percent_to_level(app.lights) if expect_on else 0)
@@ -236,6 +261,8 @@ assert not app.tray._thread.is_alive() and not sent
 assert not problems, problems
 saved = json.loads((folder / "config.json").read_text(encoding="utf-8"))
 assert "buttons" not in saved["sc_keys"] and "colors" not in saved
+assert json.loads((folder / "switch.json").read_text())["positions"] == {"1": ["ship"], "2": ["panel-2"], "3": ["panel-3"]}
+assert sorted(f.name for f in (folder / "panels").iterdir()) == ["panel-2.json", "panel-3.json", "ship.json"]
 assert "stopped" in (folder / "scmfd.log").read_text(encoding="utf-8")
 assert app.pages["SHIP"].unset if CASE == "new setup" else app.pages["SHIP"].binds[14][3] == "ralt+d"
 assert {f: f.read_bytes() for f in real_files} == real_files, "your own setup isn't touched"

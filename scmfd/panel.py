@@ -5,6 +5,8 @@ EJECT needing two presses) is part of the app, so editing a panel can't remove i
 import copy
 import json
 import logging
+import os
+import re
 import time
 from pathlib import Path
 
@@ -14,6 +16,11 @@ from .pages import ShipPage
 
 log = logging.getLogger("scmfd.panel")
 FORMAT = 1
+POSITIONS = ("1", "2", "3")        # the switch
+FIRST = "ship"                    # the panel you started with
+MAX_PANELS, MAX_ON_POSITION, MAX_PANEL_NAME = 30, 10, 12
+KEPT_DELETED = re.compile(r"deleted ([a-z0-9-]{1,24}) (\d{4}-\d\d-\d\d) (\d\d)-(\d\d)-(\d\d)(?: \d{1,3})?\.json")
+RESERVED = {"con", "prn", "aux", "nul", *(f"{n}{i}" for n in ("com", "lpt") for i in range(10))}   # Windows won't allow these
 KEEP_OLDER = 20        # saved versions to keep of each panel
 PRESETS = json.loads((Path(__file__).parent / "presets.json").read_text(encoding="utf-8"))
 PRESET = {p["id"]: p for p in PRESETS}
@@ -63,6 +70,11 @@ class PanelError(ValueError):
     def __init__(self, message, where=""):
         super().__init__(message)
         self.where = where
+
+
+def is_id(pid):
+    """Is this a panel's id? It's also its file name, so it can only have these letters."""
+    return isinstance(pid, str) and re.fullmatch(r"[a-z0-9-]{1,24}", pid) is not None and pid not in RESERVED
 
 
 def button_key(b):
@@ -118,22 +130,29 @@ def clean_button(b, where):
     action = b.get("action")       # something the MFD does itself, without sending anything
     if action is not None and action != "stopwatch":
         raise PanelError("That isn't something the MFD can do", where)
+    opens = b.get("open")          # the panel it opens ("" = not chosen yet)
+    if opens is not None:
+        if opens != "" and not is_id(opens):
+            raise PanelError("That isn't a panel", where)
+        b = {k: v for k, v in b.items() if k not in ("state", "on_foot")}      # it has its own light, and always works
     for what, value in (("in_game", in_game), ("on_foot", b.get("on_foot", False))):
         if not isinstance(value, bool):
             raise PanelError(f"{what} must be on or off", where)
     if not (isinstance(confirm, bool) or confirm == "off"):
         raise PanelError("A second press is needed always, only to turn off, or never", where)
     hold = _text(b.get("hold", ""), "The message for holding", where, MAX_NAME)
-    if sum(map(bool, (in_game, confirm, hold, choices, action))) > 1:
+    if sum(map(bool, (in_game, confirm, hold, choices, action, opens is not None))) > 1:
         raise PanelError("A button can only be one type", where)
     if choices is not None:
         if not isinstance(choices, list) or not 2 <= len(choices) <= MAX_CHOICES:
             raise PanelError(f"A menu needs 2 to {MAX_CHOICES} choices", where)
         out["choices"] = [_combo(c, where) for c in choices]
     else:
-        out["keys"] = "" if in_game or action else _combo(b.get("keys", ""), where)
+        out["keys"] = "" if in_game or action or opens is not None else _combo(b.get("keys", ""), where)
     if action:
         out["action"] = action
+    if opens is not None:
+        out["open"] = opens
     if name:
         out["name"] = name
     if confirm:
@@ -180,7 +199,7 @@ def clean(data):
         raise PanelError("That isn't a panel")
     if type(data.get("format")) is not int or data["format"] != FORMAT:
         raise PanelError("This panel was made by a different version of the app")
-    out = {"format": FORMAT, "name": _text(data.get("name", ""), "The panel's name", "name", 20) or "PANEL", "buttons": {}}
+    out = {"format": FORMAT, "name": _text(data.get("name", ""), "The panel's name", "name", MAX_PANEL_NAME) or "PANEL", "buttons": {}}
     buttons = data.get("buttons", {})
     if not isinstance(buttons, dict) or len(buttons) > 36:
         raise PanelError("The buttons aren't right")
@@ -268,11 +287,21 @@ def starter():
                   "buttons": {k: dict(copy.deepcopy(PRESET[p]["button"]), preset=p) for k, p in STARTER.items()}})
 
 
+def blank(name, like):
+    """An empty panel, in another one's colors and style."""
+    return clean({"format": FORMAT, "name": name, "colors": like["colors"], "style": like["style"],
+                  "widgets": {area: [] for area in layout.AREAS}})
+
+
+def is_blank(panel):
+    return not panel["buttons"] and not any(panel["widgets"].values())
+
+
 def which_preset(b):
     """The preset a button from older settings matches, or None. Both its message and its behavior must match."""
     for p in PRESETS:
         if all(p["button"].get(k) == b.get(k) for k in ("name", "state", "confirm", "hold", "in_game", "action")) and (
-                ("choices" in p["button"]) == ("choices" in b)):
+                ("choices" in p["button"]) == ("choices" in b)) and ("open" in p["button"]) == ("open" in b):
             return p["id"]
     return None
 
@@ -299,6 +328,7 @@ def apply(panel, cfg):
     cfg["sc_keys"]["buttons"] = copy.deepcopy(panel["buttons"])
     cfg.setdefault("ship_page", {})["groups"] = copy.deepcopy(panel["groups"])
     cfg["ship_page"]["widgets"] = copy.deepcopy(panel["widgets"])
+    cfg["ship_page"]["name"] = panel["name"]
     cfg["colors"].update(copy.deepcopy(panel["colors"]))
     cfg["style"] = copy.deepcopy(panel["style"])
 
@@ -313,6 +343,11 @@ def load_settings(store, write=True):
         except (PanelError, OSError) as e:
             log.error("config.json's buttons couldn't be made into a panel, so it's been left alone: %s", e)
             return cfg
+    if write:
+        try:
+            store.set_up()
+        except (PanelError, OSError) as e:
+            log.error("your panels couldn't be set up: %s", e)
     panel, message = store.load()
     if message:
         log.warning("%s", message)
@@ -329,7 +364,7 @@ RISKY = [({"lalt", "f4"}, "closes the game"), ({"ralt", "f4"}, "closes the game"
 
 
 def combos(b):
-    return [] if b.get("in_game") or b.get("action") else b["choices"] if "choices" in b else [b["keys"]]
+    return [] if b.get("in_game") or b.get("action") or "open" in b else b["choices"] if "choices" in b else [b["keys"]]
 
 
 def place(key):
@@ -363,13 +398,23 @@ def difference(a, b):
     return sum((p - q) ** 2 for p, q in zip(_lab(a), _lab(b))) ** 0.5
 
 
-def check(panel):
-    """Things worth pointing out. None of them stop a panel from being saved."""
+def check(panel, library=None):
+    """Things worth pointing out. None of them stop a panel from being saved. library: all your panels, as
+    {id: panel}, to check the buttons that open one, and the ones Star Citizen reads itself."""
     notes, seen = [], {}
+    in_game = {key: title(key, b) for other in (library or {}).values() for key, b in other["buttons"].items()
+               if b.get("in_game")}
     for key, b in panel["buttons"].items():
         where = f"button {key}"
         if not b["label"]:
             notes.append({"where": where, "text": f"{place(key)} has no words, so only its mark shows."})
+        if b.get("open") == "":
+            notes.append({"where": where, "text": f"{title(key, b)} needs a panel to open."})
+        elif "open" in b and library is not None and b["open"] not in library:
+            notes.append({"where": where, "text": f"{title(key, b)} opens a panel that's been deleted."})
+        if key in in_game and not b.get("in_game"):
+            notes.append({"where": where, "text": f"Star Citizen reads {place(key).lower()} itself on every panel, so this "
+                                                  f"also does {in_game[key]}. Use a different button."})
         used = [c for c in combos(b) if c]
         if len(used) < len(combos(b)):
             notes.append({"where": where, "text": f"{title(key, b)} still needs {'keys' if 'choices' in b else 'a key'}."})
@@ -392,9 +437,11 @@ def check(panel):
             if "color" in b and difference(b["color"], panel["colors"][name]) < 25:
                 notes.append({"where": where, "text": f"{title(key, b)}'s color looks like {COLORS[name][0]}, which has its own meaning."})
                 break
+    if sum(other["name"] == panel["name"] for other in (library or {}).values()) > 1:
+        notes.append({"where": "panels", "text": f"Another panel is called {panel['name']} too."})
     shown = [item["type"] for items in panel["widgets"].values() for item in items]
     has_button = any(b.get("action") == "stopwatch" for b in panel["buttons"].values())
-    if "warnings" not in shown:
+    if "warnings" not in shown and not is_blank(panel):
         notes.append({"where": "widgets", "text": "This panel doesn't show warnings. HIT and missile borders still appear."})
     if "stopwatch" in shown and not has_button:
         notes.append({"where": "widgets", "text": "The stopwatch needs a button to start it. Add the Stopwatch preset to one."})
@@ -439,57 +486,280 @@ def pretty_sent(parsed):
 
 
 # ---- files -------------------------------------------------------------------------
-def _write(path, panel):
+def _retry(work):
+    """Do something with a file. If another program is using it for a moment, try again."""
+    for wait in (0.02, 0.04, 0.08, 0.15, 0.3):
+        try:
+            return work()
+        except PermissionError:
+            time.sleep(wait)
+    return work()
+
+
+def _write(path, data):
+    """Replace a file all at once, so it's never half written. Each program uses its own temporary file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(panel, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        _retry(lambda: tmp.replace(path))
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _write_new(path, data):
+    """Write a new file. It's an error if there's already one there."""
+    with open(path, "xb") as f:
+        f.write(data)
+
+
+def _order(pid):
+    """The order of your library: the first panel, then the rest as they were added."""
+    number = re.search(r"-(\d+)$", pid)
+    return pid != FIRST, int(number[1]) if number else 0, pid
 
 
 class Store:
-    """Your panel's files, all inside my-setup:
-    panels/ship.json    the saved panel
+    """Your files, all inside my-setup:
+    panels/<id>.json    your library, with one file for each saved panel ("ship" is the first)
+    switch.json         the panels on each switch position. Both the editor and the MFD app change this.
+    drafts/<id>.json    changes you haven't saved yet
     original/ship.json  the panel you started with, which is never changed
-    older/              earlier saved versions (the last 20)
+    older/              each panel's last 20 saved versions, deleted panels, and any file that couldn't be read
     colors.json         your own color sets, for any panel"""
 
     def __init__(self, folder=DATA):
         self.folder = Path(folder)
-        self.path = self.folder / "panels" / "ship.json"
+        self.panels, self.drafts, self.older = (self.folder / name for name in ("panels", "drafts", "older"))
         self.original_path = self.folder / "original" / "ship.json"
-        self.older = self.folder / "older"
+        self.switch_path = self.folder / "switch.json"
         self.sets_path = self.folder / "colors.json"
+        self.path = self.file(FIRST)
+
+    def file(self, pid):
+        if not is_id(pid):
+            raise PanelError("That isn't a panel")
+        return self.panels / f"{pid}.json"
+
+    def draft_file(self, pid):
+        return self.drafts / self.file(pid).name
 
     @staticmethod
     def read(path):
-        return clean(json.loads(Path(path).read_text(encoding="utf-8")))
+        return clean(json.loads(_retry(lambda: Path(path).read_text(encoding="utf-8"))))
 
-    def load(self):
-        """(saved panel, a message if something went wrong)"""
-        if not self.path.exists():
-            return self.original(), ""
-        try:
-            return self.read(self.path), ""
-        except (OSError, ValueError) as e:
-            kept = self._keep_unreadable(self.path)
-            return self.original(), f"Your saved panel couldn't be read ({e}), so this is the one you started with. " \
-                                    f"The unreadable file was kept as {kept}."
+    def _keep(self, name, put):
+        """Put a new file in older/, such as "ship 2026-12-01 18-00-00.json". It never replaces one that's there, even
+        if another program is doing the same thing. Returns its name."""
+        self.older.mkdir(parents=True, exist_ok=True)
+        name, k = f"{name} {time.strftime('%Y-%m-%d %H-%M-%S')}", 1
+        while True:
+            path = self.older / f"{name}{f' {k}' if k > 1 else ''}.json"
+            try:
+                put(path)
+                return path.name
+            except FileExistsError:
+                k += 1
 
     def _keep_unreadable(self, path):
-        bad = self.older / f"unreadable {path.stem} {time.strftime('%Y-%m-%d %H-%M-%S')}.json"
-        bad.parent.mkdir(parents=True, exist_ok=True)
-        bad.write_bytes(path.read_bytes())
-        return bad.name
+        """Copy a file that can't be read, once. Returns what to say about it."""
+        try:
+            data = _retry(path.read_bytes)
+            same = [kept.name for kept in self.older.glob(f"unreadable {path.stem} *.json") if kept.read_bytes() == data]
+            name = same[0] if same else self._keep(f"unreadable {path.stem}", lambda new: _write_new(new, data))
+            return f" The file was kept as {name}."
+        except OSError as e:
+            log.warning("couldn't keep a copy of %s: %s", path.name, e)
+            return ""
 
+    def _versions(self, pid):
+        """A panel's earlier saved versions, oldest first."""
+        found = []
+        for f in self.older.glob(f"{pid} [0-9][0-9][0-9][0-9]-*.json"):
+            try:
+                found.append((f.stat().st_mtime_ns, f.name, f))
+            except OSError:
+                continue             # another program has just removed it
+        return [f for _, _, f in sorted(found)]
+
+    # ---- your library
+    def set_up(self):
+        """The first time, put the panel you started with on position 1, and blank ones on 2 and 3. It never changes
+        anything that's already there."""
+        if self.switch_path.exists():
+            return
+        first = self.load()[0]
+        for pid, panel in ((FIRST, first), ("panel-2", blank("PANEL 2", first)), ("panel-3", blank("PANEL 3", first))):
+            if not self.file(pid).exists():
+                _write(self.file(pid), panel)
+        self.save_switch(self.tidy_switch(None, self.ids()), self.ids())
+
+    def ids(self):
+        """The id of every panel in your library, in order."""
+        return sorted((f.stem for f in self.panels.glob("*.json") if is_id(f.stem)), key=_order)
+
+    def load(self, pid=FIRST):
+        """(a saved panel, a message if something went wrong). If it can't be read, you get the newest version that
+        can be, then (for the first panel) the one you started with. Otherwise, you get None."""
+        path = self.file(pid)
+        if not path.exists():
+            return (self.original() if pid == FIRST else None), ""
+        try:
+            return self.read(path), ""
+        except (OSError, ValueError) as e:
+            problem = f"{path.name} couldn't be read ({e}).{self._keep_unreadable(path)}"
+        for older in reversed(self._versions(pid)):
+            try:
+                return self.read(older), f"{problem} This is the version saved before it."
+            except (OSError, ValueError):
+                continue
+        if pid == FIRST:
+            return self.original(), f"{problem} This is the panel you started with."
+        return None, f"{problem} There's no earlier version, so it isn't in your library."
+
+    def library(self):
+        """({id: panel}, [messages about any that couldn't be read]). There's always at least one panel."""
+        out, problems = {}, []
+        for pid in self.ids():
+            panel, message = self.load(pid)
+            if panel is not None:
+                out[pid] = panel
+            if message:
+                problems.append(message)
+        return out or {FIRST: self.original()}, problems
+
+    def save(self, panel, pid=FIRST):
+        panel, path = clean(panel), self.file(pid)
+        if path.exists():
+            before = _retry(path.read_bytes)
+            self._keep(pid, lambda new: _write_new(new, before))
+        _write(path, panel)
+        for old in self._versions(pid)[:-KEEP_OLDER]:
+            try:
+                old.unlink(missing_ok=True)
+            except OSError as e:          # it's saved, so this can wait until next time
+                log.info("couldn't remove %s: %s", old.name, e)
+        return panel
+
+    def new_id(self):
+        """An id that has never been used, so a button can't open the wrong panel after another one is deleted."""
+        used = [int(m[1]) for folder in (self.panels, self.drafts, self.older) for f in folder.glob("*.json")
+                for m in [re.search(r"(?:^|\s)panel-(\d{1,6})(?:\s|$)", f.stem)] if m]
+        return f"panel-{max([1, *used]) + 1}"
+
+    def add(self, panel):
+        """Add a new panel to your library. Returns its id."""
+        panel = clean(panel)
+        if len(self.ids()) >= MAX_PANELS:
+            raise PanelError(f"You can have {MAX_PANELS} panels. Delete one first")
+        pid = self.new_id()
+        _write(self.file(pid), panel)
+        return pid
+
+    def delete(self, pid):
+        """Take a panel out of your library. It's kept in older/, so it can be put back. Returns its file name there."""
+        path = self.file(pid)
+        try:         # (on Windows, rename never replaces a file that's already there)
+            name = self._keep(f"deleted {pid}", lambda new: _retry(lambda: path.rename(new)))
+        except FileNotFoundError:
+            raise PanelError("That panel isn't in your library any more") from None
+        try:
+            (self.older / name).touch()          # so deleted() knows which was deleted last, even in the same second
+        except OSError as e:
+            log.info("couldn't set the time of %s: %s", name, e)
+        return name
+
+    def deleted(self, most=10):
+        """The panels deleted most recently, newest first: [{"file", "name", "when"}, ...]."""
+        found = []
+        for f in self.older.glob("deleted *.json"):
+            try:
+                if m := KEPT_DELETED.fullmatch(f.name):
+                    found.append((f"{m[2]} {m[3]}:{m[4]}:{m[5]}", f.stat().st_mtime_ns, f))
+            except OSError:
+                continue
+        out = []
+        for when, _, f in sorted(found, reverse=True):
+            if len(out) == most:
+                break
+            try:
+                out.append({"file": f.name, "name": self.read(f)["name"], "when": when})
+            except (OSError, ValueError):
+                continue
+        return out
+
+    def restore(self, name):
+        """Put a deleted panel back in your library. Returns its id, which is the same as before if it's still free."""
+        found = KEPT_DELETED.fullmatch(name) if isinstance(name, str) else None
+        if not found or not (self.older / name).is_file():
+            raise PanelError("That panel isn't there any more")
+        pid, panel = found[1], self.read(self.older / name)
+        if len(self.ids()) >= MAX_PANELS:
+            raise PanelError(f"You can have {MAX_PANELS} panels. Delete one first")
+        if not is_id(pid) or self.file(pid).exists():
+            pid = self.new_id()
+        _write(self.file(pid), panel)
+        (self.older / name).unlink(missing_ok=True)
+        return pid
+
+    # ---- the switch
+    @staticmethod
+    def tidy_switch(data, ids):
+        """The panels on each position: {"1": [id, ...], ...}. Anything that isn't in your library is left out, and
+        every position always has at least one."""
+        ids = list(ids)
+        positions = data.get("positions") if isinstance(data, dict) else None
+        positions = positions if isinstance(positions, dict) else {}
+        out = {}
+        for position in POSITIONS:
+            chosen = positions.get(position)
+            chosen = [pid for pid in chosen if isinstance(pid, str) and pid in ids] if isinstance(chosen, list) else []
+            out[position] = list(dict.fromkeys(chosen))[:MAX_ON_POSITION]
+        for position, usual in zip(POSITIONS, (FIRST, "panel-2", "panel-3")):
+            if not out[position]:
+                taken = {pid for chosen in out.values() for pid in chosen}
+                out[position] = [next((pid for pid in (usual, *ids) if pid in ids and pid not in taken), ids[0])]
+        return out
+
+    def switch(self, ids):
+        """The panels on each position. A missing or unreadable file never stops anything."""
+        try:
+            data = json.loads(_retry(lambda: self.switch_path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            data = None
+        except ValueError as e:
+            data = None
+            log.warning("switch.json couldn't be read (%s).%s", e, self._keep_unreadable(self.switch_path))
+        return self.tidy_switch(data, ids)
+
+    def save_switch(self, positions, ids):
+        """Save which panels are on each position. Anything that isn't right is refused."""
+        if not isinstance(positions, dict) or set(positions) != set(POSITIONS):
+            raise PanelError("The switch has positions 1, 2 and 3", "switch")
+        for position, chosen in positions.items():
+            if not isinstance(chosen, list) or not all(isinstance(pid, str) for pid in chosen):
+                raise PanelError("The switch isn't right", "switch")
+            if not chosen:
+                raise PanelError(f"Position {position} needs at least one panel", "switch")
+            if len(chosen) > MAX_ON_POSITION:
+                raise PanelError(f"A position can have {MAX_ON_POSITION} panels at most", "switch")
+            if len(set(chosen)) != len(chosen):
+                raise PanelError(f"That panel is already on position {position}", "switch")
+            if not all(pid in ids for pid in chosen):
+                raise PanelError("That panel isn't in your library any more", "switch")
+        positions = {position: list(positions[position]) for position in POSITIONS}
+        _write(self.switch_path, {"format": FORMAT, "positions": positions})
+        return positions
+
+    # ---- color sets and the original
     def load_sets(self):
         """(your color sets, a message if something went wrong)"""
         if not self.sets_path.exists():
             return [], ""
         try:
-            return clean_sets(json.loads(self.sets_path.read_text(encoding="utf-8"))), ""
+            return clean_sets(json.loads(_retry(lambda: self.sets_path.read_text(encoding="utf-8")))), ""
         except (OSError, ValueError) as e:
-            kept = self._keep_unreadable(self.sets_path)
-            return [], f"Your color sets couldn't be read ({e}). The file was kept as {kept}."
+            return [], f"Your color sets couldn't be read ({e}).{self._keep_unreadable(self.sets_path)}"
 
     def save_sets(self, sets):
         sets = clean_sets(sets)
@@ -497,22 +767,8 @@ class Store:
         return sets
 
     def original(self):
+        """The panel you started with, or for a new setup, the usual layout without any keys."""
         return self.read(self.original_path) if self.original_path.exists() else starter()
-
-    def save(self, panel):
-        panel = clean(panel)
-        if self.path.exists():
-            before = self.path.read_bytes()
-            stamp, k = time.strftime("%Y-%m-%d %H-%M-%S"), 1
-            self.older.mkdir(parents=True, exist_ok=True)
-            while (copy_to := self.older / f"ship {stamp}{f' {k}' if k > 1 else ''}.json").exists():
-                k += 1
-            copy_to.write_bytes(before)
-            kept = sorted(self.older.glob("ship *.json"), key=lambda f: (f.stat().st_mtime_ns, f.name))
-            for old in kept[:-KEEP_OLDER]:
-                old.unlink()
-        _write(self.path, panel)
-        return panel
 
     def start_from(self, cfg):
         """Use the panel in older settings as the one to start with. Never replaces one that's already there."""

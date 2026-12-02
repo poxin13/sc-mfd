@@ -116,6 +116,7 @@ DEFAULTS = {
         "groups": [],
         # The widgets in the middle of the page, see layout.py. null = the usual ones
         "widgets": None,
+        "name": "",
     },
     # How + and -, button marks and groups are drawn. See styles.py for the choices.
     "style": {},
@@ -167,7 +168,7 @@ def load_config(write_back=True):
 
 
 # These belong to the panel, which has its own file (see panel.py), so they aren't saved here as well.
-PANEL_PARTS = (("sc_keys", "buttons"), ("ship_page", "groups"), ("ship_page", "widgets"), ("colors",), ("style",))
+PANEL_PARTS = (("sc_keys", "buttons"), ("ship_page", "groups"), ("ship_page", "widgets"), ("ship_page", "name"), ("colors",), ("style",))
 
 
 def save_config(cfg):

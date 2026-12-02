@@ -21,12 +21,14 @@
       <button type="button" id="undo" title="Undo (Ctrl+Z)">Undo</button>
       <button type="button" id="redo" title="Redo (Ctrl+Y)">Redo</button>
       <button type="button" id="discard" title="Go back to the last saved version. You can undo this.">Discard</button>
-      <button type="button" id="save" class="main" title="Save (Ctrl+S)">Save</button>
+      <button type="button" id="save-all" title="Save every panel with changes" hidden>Save all</button>
+      <button type="button" id="save" class="main" title="Save this panel (Ctrl+S)">Save</button>
     </div>
   </header>
 
   <main>
     <section class="stage" aria-label="Your MFD">
+      <nav class="panels" id="panels" aria-label="Your panels, and where they are on the MFD's switch"></nav>
       <div class="stage-bar">
         <div class="switch" role="group" aria-label="What clicking a button does">
           <button type="button" id="mode-edit" aria-pressed="true">Edit buttons</button>
@@ -53,6 +55,7 @@
 
     <aside class="side" aria-label="Settings">
       <div class="tabs" role="tablist" id="tabs">
+        <button type="button" role="tab" id="tab-panels" aria-controls="pane" data-tab="panels">Panels</button>
         <button type="button" role="tab" id="tab-button" aria-controls="pane" data-tab="button">Button</button>
         <button type="button" role="tab" id="tab-widgets" aria-controls="pane" data-tab="widgets">Widgets</button>
         <button type="button" role="tab" id="tab-style" aria-controls="pane" data-tab="style">Style</button>

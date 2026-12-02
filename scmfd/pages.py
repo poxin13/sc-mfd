@@ -89,24 +89,69 @@ def draw_title(page, s, text):
 
 
 # ---------------------------------------------------------------------------
+def wrap_name(text, width=8):
+    """A panel's name on up to two lines, so it fits beside a button."""
+    if len(text) <= width:
+        return text
+    at = text.rfind(" ", 0, width + 1)
+    return text[:at] + "\n" + text[at + 1:][:width] if at > 0 else text[:width] + "\n" + text[width:][:width]
+
+
 class MenuPage(Page):
+    """Press a panel to open it, or keep it down to put it on the switch position you're on."""
     name = "MENU"
     ITEMS = {1: "HSI", 2: "SYS", 3: "SHIP", 11: "TEST", 12: "CAL", 13: "MAP"}
+    BOOK_ITEMS = {19: "HSI", 20: "SYS", 11: "TEST", 12: "CAL", 13: "MAP"}     # with your panels on the left and top
+    SLOTS, MORE = tuple(range(1, 11)), 10
+    HOLD_S = 0.8
 
     def on_enter(self):
         self.exit_armed_until = -1.0
+        self.pressed = None        # [button, panel, when it was pressed]
+        self.screen = 0            # which part of a long list is showing
+
+    def on_leave(self):
+        self.pressed = None
+
+    def slots(self):
+        """(button -> panel, how many screens it takes to show them all)"""
+        ids = list(self.app.book.panels)
+        if len(ids) <= len(self.SLOTS):
+            return dict(zip(self.SLOTS, ids)), 1
+        each = len(self.SLOTS) - 1
+        screens = -(-len(ids) // each)
+        first = (self.screen % screens) * each
+        return dict(zip(self.SLOTS, ids[first:first + each])), screens
 
     def labels(self):
         app = self.app
-        out = {n: (name, name == app.prev_page) for n, name in self.ITEMS.items()}
+        out = {n: (name, name == app.prev_page) for n, name in (self.ITEMS if app.book is None else self.BOOK_ITEMS).items()}
+        if app.book is not None:
+            slots, screens = self.slots()
+            for n, pid in slots.items():
+                down = self.pressed is not None and self.pressed[0] == n
+                out[n] = (wrap_name(app.book.panels[pid]["name"]), down != (pid == app.panel_id))      # flips while it's down
+            if screens > 1:
+                out[self.MORE] = f"MORE\n{self.screen % screens + 1}/{screens}"
         out[15] = ("EXIT\nCNFM", True, "warn") if app.t < self.exit_armed_until else "EXIT"
         out[18] = ("MENU", True)
         return out
 
     def on_osb(self, n):
         app = self.app
-        if n in self.ITEMS:
-            app.goto(self.ITEMS[n])
+        items = self.ITEMS if app.book is None else self.BOOK_ITEMS
+        if app.book is not None:
+            slots, screens = self.slots()
+            if n in slots:
+                self.pressed = [n, slots[n], app.t]       # update() sees whether it's a press or a hold
+                app.osb_flash = (0, -1.0)
+                return
+            if n == self.MORE and screens > 1:
+                self.screen, self.pressed = (self.screen + 1) % screens, None
+                return
+        self.pressed = None
+        if n in items:
+            app.goto(items[n])
         elif n == 15:
             if app.t < self.exit_armed_until:
                 app.quit()
@@ -115,26 +160,46 @@ class MenuPage(Page):
         elif n == 18 and app.prev_page:
             app.goto(app.prev_page)
 
+    def update(self, dt):
+        if self.pressed is None:
+            return
+        n, pid, since = self.pressed
+        if f"osb{n}" not in self.app.held:
+            self.pressed = None
+            self.app.open_panel(pid)
+        elif self.app.t - since >= self.HOLD_S:
+            self.pressed = None
+            self.app.put_here(pid)
+
     def draw(self, s):
         p, app = self.p, self.app
         S = s.get_width()
         if app.hangar is not None:
             draw_hangar(self, s, S * 0.10)
         p.text(s, f"STAR CITIZEN MFD  V{__version__}", (S / 2, S * 0.40), size=18, color="dim")
-        prof = app.profile_cfg(app.profile)
-        rows = [
-            ("PROFILE", f"{app.profile} {prof['name']}"),
+        first, gap = 0.48, 0.052
+        if app.book is None:
+            rows = [("PROFILE", f"{app.profile} {app.profile_cfg(app.profile)['name']}")]
+        else:          # what's on each switch position, with the one you're on brighter
+            first, gap, rows = 0.45, 0.044, []
+            for position, ids in app.book.switch.items():
+                more = f" +{len(ids) - 1}" if len(ids) > 1 else ""
+                rows.append((position, app.book.panels[app.book.current[position]]["name"] + more))
+            p.text(s, f"PRESS TO OPEN\nHOLD TO PUT ON {app.profile}", (S / 2, S * 0.81), size=20, color="dim")
+        rows += [
             ("DATA", app.tel.source),
             ("MFD", "CONNECTED" if app.hw.mfd else "NOT FOUND"),
             ("DISPLAY", f"{round(app.brt * 100)}%"),
             ("LIGHTS", f"{app.lights}%" if app.lights else "OFF"),
         ]
-        y = S * 0.48
+        y = S * first
         for k, v in rows:
-            p.text(s, k, (S * 0.28, y), size=20, anchor="midleft", color="dim")
+            here = app.book is not None and k == str(app.profile)
+            p.text(s, k, (S * 0.28, y), size=20, anchor="midleft", color="fg" if here else "dim")
             warn = v in ("NOT FOUND",)
-            p.text(s, v, (S * 0.72, y), size=20, anchor="midright", color="warn" if warn else "fg")
-            y += S * 0.052
+            quiet = app.book is not None and k in app.book.switch and not here
+            p.text(s, v, (S * 0.72, y), size=20, anchor="midright", color="warn" if warn else "dim" if quiet else "fg")
+            y += S * gap
 
 
 # ---------------------------------------------------------------------------
@@ -500,6 +565,11 @@ class ShipPage(Page):
         self.action_down = None
         self._end_hold()
 
+    def forget(self):
+        """Before showing a different panel: let go of held keys, and cancel anything that belongs to this one."""
+        self.on_leave()
+        self.note, self.switched_on = ("", "fg", -1.0), {}
+
     def _is_armed(self, n):
         return self.armed[0] == n and self.app.t - self.armed[1] <= self.CONFIRM_S
 
@@ -525,6 +595,7 @@ class ShipPage(Page):
         self.on_foot = set()   # buttons that stay bright on foot and in EVA
         self.choices = {}      # button -> [(parsed keys, combo), ...] picked from a small menu
         self.unset = set()     # buttons that don't have a key yet
+        self.opens = {}        # button -> the panel it opens
         self.actions = {}      # button -> what it does on the MFD itself, without sending anything ("stopwatch")
         self.normal = {}       # button -> its own color's name, if it has one
         self.symbols = {}      # button -> its own + / - style, if it has one
@@ -562,6 +633,9 @@ class ShipPage(Page):
                 self.symbols[n] = b["symbol"]
             if b.get("action") == "stopwatch":
                 self.actions[n] = "stopwatch"
+                parsed = []
+            elif isinstance(b.get("open"), str):
+                self.opens[n] = b["open"]
                 parsed = []
             elif b.get("in_game"):
                 self.in_game.add(n)
@@ -634,7 +708,7 @@ class ShipPage(Page):
         """True for a ship button while the game says you're on foot or in EVA. It's only dimmed:
         its key is still sent."""
         tel = self.app.tel
-        return (n not in self.on_foot and n not in self.actions and tel.live
+        return (n not in self.on_foot and n not in self.actions and n not in self.opens and tel.live
                 and tel.locomotion in ("ON_FOOT", "EVA"))
 
     def _looks(self):
@@ -657,7 +731,9 @@ class ShipPage(Page):
             if tel.live and key and tel.transit_of(key):
                 out[n] = (lab, blink, "warn")      # gear / VTOL moving: blinking amber box
                 continue
-            on = self.app.stopwatch.running if n in self.actions else bool(tel.live and key and tel.state_of(key))
+            on = (self.app.stopwatch.running if n in self.actions else
+                  self.opens[n] == self.app.panel_id and bool(self.opens[n]) if n in self.opens else
+                  bool(tel.live and key and tel.state_of(key)))
             color = self.normal.get(n, "fg")
             if n in self.unset:
                 color = "dim"
@@ -703,6 +779,10 @@ class ShipPage(Page):
         self.action_down = None
         if n in self.actions:
             self._use_stopwatch(n)
+            return
+        if n in self.opens:          # nothing is sent, so this also works while the game isn't active
+            self.armed, self.choosing = (None, -9.0), None
+            self.app.open_panel(self.opens[n])
             return
         if n in self.in_game:
             return  # Star Citizen reads this MFD button directly; the label flash is enough
@@ -886,7 +966,10 @@ class ShipPage(Page):
             p.dotted(s, (S * 0.22, S * 0.26), (S * 0.78, S * 0.26))
         widgets.draw_area(self, s, gl, "middle")
 
-        if self.target and not self.fg_ok:
+        if not self.binds and not any(self.widgets.values()):
+            p.text(s, self.app.cfg["ship_page"].get("name") or "PANEL", (S / 2, S * 0.40), size=34, color="dim")
+            p.text(s, "EMPTY PANEL", (S / 2, S * 0.46), size=20, color="dim")
+        elif self.target and not self.fg_ok:
             p.text(s, "BUTTONS PAUSED: GAME NOT ACTIVE", (S / 2, S * 0.555), size=22, color="warn", fill=True)
         text, color, until = self.note   # what a button just sent, or a PRESS AGAIN prompt
         if color == "prompt" and self.app.alerting:

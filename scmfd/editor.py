@@ -27,6 +27,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from . import config, keys, layout, panel as panels, styles
+from .book import Book, panel_popup
 from .panel import PanelError
 from .preview import SITUATIONS, Preview
 
@@ -62,30 +63,61 @@ BUILD = _build()
 
 
 class Conflict(Exception):
-    """The panel was changed somewhere else, such as in another tab."""
+    """Something was changed somewhere else, such as in another tab or on the MFD."""
+    def __init__(self, text="This panel was also changed in another tab, so here's that version."):
+        super().__init__(text)
+
+
+class Doc:
+    """One of your panels while you edit it."""
+    def __init__(self, saved, rev):
+        self.saved, self.draft = saved, copy.deepcopy(saved)
+        self.undo_list, self.redo_list, self.merge = [], [], None
+        self.rev = rev             # changes whenever the draft does, and is never used again
+        self.keep_at = None        # when to keep its unsaved changes in a file
 
 
 class Session:
-    """The draft being edited, its undo history and the preview. Only used from the main thread."""
+    """Your panels while you edit them, the switch, and the preview. Only used from the main thread.
+
+    Changes to a panel are drafts until you save them, and each panel has its own undo. Your library and the switch
+    are different: adding, deleting or swapping panels happens straight away."""
 
     def __init__(self, store, cfg, state):
         self.store = store
-        self.saved, self.message = store.load()
-        self.sets, problem = store.load_sets()
-        self.message = " ".join(m for m in (self.message, problem) if m)
-        self.draft = copy.deepcopy(self.saved)
-        self.draft_path = store.folder / "draft.json"
-        self._save_draft_at = None
+        problems = []
         try:
-            if self.draft_path.exists():
-                draft = store.read(self.draft_path)
-                if draft != self.saved:
-                    self.draft = draft
-                    self.message = (self.message + " " if self.message else "") + \
-                        "Your unsaved changes from last time are back. Press Discard if you don't want them."
+            store.set_up()
         except (OSError, ValueError) as e:
-            log.warning("couldn't read the unsaved changes: %s", e)
-        self.undo_list, self.redo_list, self.merge = [], [], None
+            problems.append(f"Your panels couldn't be set up ({e}).")
+        problems += store.library()[1]
+        self.book = Book(store)          # the saved panels and the switch, the same way the MFD app follows them
+        self.position = "1"              # the switch position you're working on
+        self.stamp = 1                   # goes up with every change, so pages know when to ask for the newest version
+        self._rev = 0
+        self.sets, problem = store.load_sets()
+        problems.append(problem)
+        try:
+            self.first = store.original()
+        except (OSError, ValueError) as e:
+            self.first = panels.starter()
+            problems.append(f"The panel you started with couldn't be read ({e}). Its file hasn't been changed.")
+        old_draft = store.folder / "draft.json"           # from before there were several panels
+        if old_draft.exists() and not store.draft_file(panels.FIRST).exists():
+            try:
+                store.drafts.mkdir(exist_ok=True)
+                old_draft.rename(store.draft_file(panels.FIRST))
+            except OSError as e:
+                log.warning("couldn't move the unsaved changes: %s", e)
+        self.docs = {pid: self._open_doc(pid, panel) for pid, panel in self.book.panels.items()}
+        unsaved = [doc.draft["name"] for doc in self.docs.values() if doc.draft != doc.saved]
+        if unsaved:
+            problems.append("Your unsaved changes from last time are back" + (f" ({', '.join(unsaved)})" if len(self.docs) > 1 else "")
+                            + ". Press Discard if you don't want them.")
+        self.message = " ".join(m for m in problems if m)
+        self.deleted = store.deleted()
+        self.removed = {}                # deleted panel's file -> where it was on the switch: {position: index}
+        self.spread = []                 # what "use on every panel" changed, to undo it: [(panel, its rev), ...]
         self.settings_path = store.folder / "editor-settings.json"
         self.settings = {"joystick": None}       # below this height (0-1), your joystick hides the screen
         try:
@@ -94,85 +126,342 @@ class Session:
             pass
         self.usual = {"minutes": cfg["hangar"].get("closing_soon_min", 30),
                       "assists": dict(cfg.get("ship_page", {}).get("assist_defaults", {}))}
-        self.rev = 1
         self.mode = "edit"             # or "try": what the MFD's buttons do while the preview is on the MFD
         self.picked = [0, ""]          # how many buttons have been chosen on the MFD, and the last one
-        self.preview = Preview(self.draft, cfg, state)
+        self.shown = self.current
+        self.preview = Preview(self.draft, cfg, state, self.shown)
+        self.preview.name_of = lambda pid: self.docs[pid].draft["name"] if pid in self.docs else None
+        self.preview.on_open = self._opened
+
+    # ---- the panel you're editing ----------------------------------------------
+    @property
+    def current(self):
+        """The id of the panel you're editing, which is also the one in the preview."""
+        return self.book.at(self.position)
+
+    @property
+    def doc(self):
+        return self.docs[self.current]
+
+    @property
+    def draft(self):
+        return self.doc.draft
+
+    @property
+    def saved(self):
+        return self.doc.saved
+
+    @property
+    def rev(self):
+        return self.doc.rev
+
+    def _next_rev(self):
+        self._rev += 1
+        return self._rev
+
+    def _open_doc(self, pid, panel):
+        """Get a panel ready to edit, with any unsaved changes from before."""
+        doc = Doc(copy.deepcopy(panel), self._next_rev())
+        try:
+            if self.store.draft_file(pid).exists():
+                doc.draft = self.store.read(self.store.draft_file(pid))
+        except (OSError, ValueError) as e:
+            log.warning("couldn't read the unsaved changes for %s: %s", pid, e)
+        return doc
+
+    def _doc_for(self, data, check_rev=True):
+        """(id, its Doc) for a request. The page says which panel it means, because the MFD's switch can change which
+        one you're editing at any time."""
+        pid = self.current if data is None else data.get("id", self.current)
+        doc = self.docs.get(pid) if isinstance(pid, str) else None
+        if doc is None:
+            raise Conflict("That panel isn't in your library any more.")
+        if check_rev and data is not None and data.get("rev") != doc.rev:
+            raise Conflict
+        return pid, doc
+
+    def _show(self, popup=False):
+        """Show the panel you're editing, if it isn't already."""
+        self.stamp += 1
+        pid = self.current
+        if pid != self.shown:
+            self.shown = pid
+            self.preview.switch_panel(pid, self.draft, self._popup() if popup else "")
+        elif popup:
+            self.preview.app.popup_text(self._popup())
+
+    def _popup(self):
+        return panel_popup(self.position, self.draft["name"], self.book.place(self.position))
+
+    def select(self, data):
+        """Choose a panel to edit. position: the switch position you chose it on."""
+        pid, position = data.get("open"), data.get("position")
+        self._doc_for({"id": pid}, check_rev=False)
+        self._select(pid, position if position in panels.POSITIONS else None)
+        return self.changes()
+
+    def _select(self, pid, position=None):
+        if position is None and pid not in self.book.switch[self.position]:
+            position = next((p for p, ids in self.book.switch.items() if pid in ids), None)
+        self.position = position or self.position
+        self.book.open(self.position, pid)
+        self._show()
+
+    def _opened(self, pid):
+        """You opened a panel with one of the buttons you're trying."""
+        self.book.open(self.position, pid)
+        self._show(popup=True)
 
     # ---- changes -------------------------------------------------------------
-    def _use(self, panel):
-        self.preview.set_panel(panel)
-        self.draft = panel
-        self.rev += 1
-        if self._save_draft_at is None:
-            self._save_draft_at = time.monotonic() + DRAFT_SAVE_S
+    def _use(self, pid, doc, panel):
+        if pid == self.shown:
+            self.preview.set_panel(panel)
+        doc.draft, doc.rev = panel, self._next_rev()
+        self.stamp += 1
+        if doc.keep_at is None:
+            doc.keep_at = time.monotonic() + DRAFT_SAVE_S
 
     def change(self, data):
-        if data.get("rev") != self.rev:
-            raise Conflict
+        pid, doc = self._doc_for(data)
         new = panels.clean(data.get("panel"))
-        if new != self.draft:
+        if new != doc.draft:
             merge, now = data.get("merge"), time.monotonic()
             merge = merge if isinstance(merge, str) else None
-            same = merge and self.merge and self.merge[0] == merge and now - self.merge[1] < MERGE_S and self.undo_list
+            same = merge and doc.merge and doc.merge[0] == merge and now - doc.merge[1] < MERGE_S and doc.undo_list
             if not same:
-                self.undo_list = (self.undo_list + [self.draft])[-MAX_UNDO:]
-            self.merge = (merge, now) if merge else None
-            self.redo_list.clear()
-            self._use(new)
-        return self.changes()
+                doc.undo_list = (doc.undo_list + [doc.draft])[-MAX_UNDO:]
+            doc.merge = (merge, now) if merge else None
+            doc.redo_list.clear()
+            self._use(pid, doc, new)
+        return dict(self.changes(), sent_rev=doc.rev)
 
-    def _replace(self, panel):
+    def _replace(self, pid, doc, panel):
         """Change everything at once. It can be undone."""
-        if panel != self.draft:
-            self.undo_list = (self.undo_list + [self.draft])[-MAX_UNDO:]
-            self.redo_list.clear()
-            self.merge = None
-            self._use(copy.deepcopy(panel))
-        return self.changes()
+        if panel != doc.draft:
+            doc.undo_list = (doc.undo_list + [doc.draft])[-MAX_UNDO:]
+            doc.redo_list.clear()
+            doc.merge = None
+            self._use(pid, doc, copy.deepcopy(panel))
+
+    def _step_back(self, pid, doc):
+        if doc.undo_list:
+            doc.redo_list.append(doc.draft)
+            doc.merge = None
+            self._use(pid, doc, doc.undo_list.pop())
 
     def undo(self, data=None):
-        if self.undo_list:
-            self.redo_list.append(self.draft)
-            self.merge = None
-            self._use(self.undo_list.pop())
+        self._step_back(*self._doc_for(data, check_rev=False))
         return self.changes()
 
     def redo(self, data=None):
-        if self.redo_list:
-            self.undo_list.append(self.draft)
-            self.merge = None
-            self._use(self.redo_list.pop())
+        pid, doc = self._doc_for(data, check_rev=False)
+        if doc.redo_list:
+            doc.undo_list.append(doc.draft)
+            doc.merge = None
+            self._use(pid, doc, doc.redo_list.pop())
         return self.changes()
 
     def discard(self, data=None):
-        return self._replace(self.saved)
-
-    def original(self, data=None):
-        return self._replace(self.store.original())
-
-    def save(self, data=None):
-        if data is not None and data.get("rev") != self.rev:
-            raise Conflict
-        self.saved = copy.deepcopy(self.store.save(self.draft))
-        self.merge = None
-        self.save_draft()
+        pid, doc = self._doc_for(data, check_rev=False)
+        self._replace(pid, doc, doc.saved)
         return self.changes()
 
-    def save_draft(self):
-        """Keep unsaved changes in a file, in case the editor or PC stops."""
-        self._save_draft_at = None
+    def save(self, data=None):
+        self._save(*self._doc_for(data))
+        return self.changes()
+
+    def save_all(self, data=None):
+        """Save every panel with unsaved changes. If one can't be saved, the others still are."""
+        self._doc_for(data)
+        problem = None
+        for pid, doc in list(self.docs.items()):
+            if doc.draft != doc.saved:
+                try:
+                    self._save(pid, doc)
+                except OSError as e:
+                    problem = problem or e
+        if problem:
+            raise problem
+        return self.changes()
+
+    def _save(self, pid, doc):
+        doc.saved = copy.deepcopy(self.store.save(doc.draft, pid))
+        doc.merge = None
+        self.stamp += 1
+        self.save_draft(pid)
+        self._refresh()
+
+    def save_draft(self, pid):
+        """Keep a panel's unsaved changes in a file, in case the editor or PC stops."""
+        doc, path = self.docs[pid], self.store.draft_file(pid)
+        doc.keep_at = None
         try:
-            if self.draft == self.saved:
-                self.draft_path.unlink(missing_ok=True)
+            if doc.draft == doc.saved:
+                path.unlink(missing_ok=True)
             else:
-                panels._write(self.draft_path, self.draft)
+                panels._write(path, doc.draft)
         except OSError as e:
-            log.warning("couldn't keep the unsaved changes: %s", e)
+            log.warning("couldn't keep the unsaved changes for %s: %s", pid, e)
+
+    def save_drafts(self):
+        """Keep every panel's unsaved changes, before closing."""
+        for pid, doc in self.docs.items():
+            if doc.keep_at is not None or doc.draft != doc.saved:
+                self.save_draft(pid)
 
     def tick(self):
-        if self._save_draft_at is not None and time.monotonic() >= self._save_draft_at:
-            self.save_draft()
+        now = time.monotonic()
+        for pid, doc in self.docs.items():
+            if doc.keep_at is not None and now >= doc.keep_at:
+                self.save_draft(pid)
+        before = dict(self.book.panels)
+        if self.book.poll(now):
+            self._follow(before)
+
+    def _follow(self, before):
+        """Something changed outside the editor, such as a panel put on the switch in the MFD's MENU. Your unsaved
+        changes are always kept."""
+        for pid, panel in self.book.panels.items():
+            doc = self.docs.get(pid)
+            if doc is None:
+                self.docs[pid] = self._open_doc(pid, panel)
+            elif panel is not before.get(pid) and panel != doc.saved:
+                unchanged, doc.saved = doc.draft == doc.saved, copy.deepcopy(panel)
+                if unchanged:
+                    self._replace(pid, doc, panel)
+        self._tidy_docs()
+        self._show()
+
+    def _tidy_docs(self):
+        for pid in set(self.docs) - set(self.book.panels):
+            self.save_draft(pid)           # in case it's put back
+            del self.docs[pid]
+        self.docs = {pid: self.docs[pid] for pid in self.book.panels}
+
+    # ---- your library and the switch: saved straight away --------------------------
+    def set_switch(self, data):
+        """Put these panels on one switch position. was: the ones the page thought were there, so a change that was
+        just made on the MFD is never lost. open: a panel to show next."""
+        position, was, ids, opened = (data.get(k) for k in ("position", "was", "ids", "open"))
+        if position not in panels.POSITIONS:
+            raise PanelError("The switch has positions 1, 2 and 3", "switch")
+        self._refresh()
+        if was != self.book.switch[position]:
+            raise Conflict("The switch was just changed somewhere else, so here's the newest version.")
+        self._save_switch({**self.book.switch, position: ids})
+        if isinstance(opened, str) and opened in self.docs:
+            self._select(opened, position if opened in self.book.switch[position] else None)
+        self._show()
+        return self.changes()
+
+    def _refresh(self):
+        before = dict(self.book.panels)
+        if self.book.refresh():
+            self._follow(before)
+
+    def _save_switch(self, positions):
+        self.store.save_switch(positions, self.docs)
+        self._refresh()
+
+    def _free_name(self, name):
+        """This name, or with a number after it if another panel already has it."""
+        used, base, n = {doc.draft["name"] for doc in self.docs.values()}, name, 1
+        while name in used:
+            n += 1
+            name = f"{base[:panels.MAX_PANEL_NAME - len(str(n)) - 1].rstrip()} {n}"
+        return name
+
+    def add_panel(self, data):
+        """Add a panel to your library and open it. position: also put it there, instead of "instead" or at the end."""
+        kind, position, instead = (data.get(k) for k in ("kind", "position", "instead"))
+        _, doc = self._doc_for(data, check_rev=False)
+        self._refresh()
+        if kind == "blank":
+            new = panels.blank("PANEL", doc.draft)
+        elif kind == "copy":
+            new = copy.deepcopy(doc.draft)
+        elif kind in ("original", "usual"):
+            new = copy.deepcopy(self.first if kind == "original" else panels.starter())
+        else:
+            raise PanelError("That isn't a kind of panel")
+        ids = None
+        if position is not None:
+            if position not in panels.POSITIONS:
+                raise PanelError("The switch has positions 1, 2 and 3", "switch")
+            ids = list(self.book.switch[position])
+            if instead is not None and instead not in ids:
+                raise Conflict("The switch was just changed somewhere else, so here's the newest version.")
+            if instead is None and len(ids) >= panels.MAX_ON_POSITION:
+                raise PanelError(f"A position can have {panels.MAX_ON_POSITION} panels at most", "switch")
+        if kind == "blank":
+            new["name"] = f"PANEL {self.store.new_id().rpartition('-')[2]}"
+        new["name"] = self._free_name(new["name"])
+        pid = self.store.add(new)
+        self._refresh()
+        if ids is not None:
+            if instead is None:
+                ids.append(pid)
+            else:
+                ids[ids.index(instead)] = pid
+            self._save_switch({**self.book.switch, position: ids})
+        self._select(pid, position)
+        return dict(self.changes(), added=pid)
+
+    def delete_panel(self, data):
+        """Take a panel out of your library. It's kept, with any unsaved changes, so it can be put back."""
+        pid, doc = self._doc_for({"id": data.get("panel")}, check_rev=False)
+        self._refresh()
+        only = [position for position, ids in self.book.switch.items() if ids == [pid]]
+        if only:
+            raise PanelError(f"{doc.draft['name']} is the only panel on position {' and '.join(only)}. "
+                             "Put another one there first", "switch")
+        where = {position: ids.index(pid) for position, ids in self.book.switch.items() if pid in ids}
+        self.save_draft(pid)
+        if where:
+            self._save_switch({position: [i for i in ids if i != pid] for position, ids in self.book.switch.items()})
+        kept = self.store.delete(pid)
+        self.removed[kept], self.deleted = where, self.store.deleted()
+        self._refresh()
+        self._show()
+        return dict(self.changes(), file=kept)
+
+    def restore_panel(self, data):
+        """Put a deleted panel back in your library. If you deleted it since the editor opened, it also goes back
+        where it was on the switch."""
+        kept = data.get("file")
+        pid = self.store.restore(kept)
+        self.deleted = self.store.deleted()
+        self._refresh()
+        where = self.removed.pop(kept, {})
+        if where:
+            switch = {position: list(ids) for position, ids in self.book.switch.items()}
+            for position, index in where.items():
+                if len(switch[position]) < panels.MAX_ON_POSITION:
+                    switch[position].insert(index, pid)
+            self._save_switch(switch)
+        self._select(pid)
+        return dict(self.changes(), added=pid)
+
+    def use_everywhere(self, data):
+        """Use this panel's colors or style on all the others. You still have to save them."""
+        pid, doc = self._doc_for(data)
+        what = data.get("what")
+        if what not in ("colors", "style"):
+            raise PanelError("Only colors and style can be used on every panel")
+        self.spread = []
+        for other_id, other in self.docs.items():
+            if other_id != pid and other.draft[what] != doc.draft[what]:
+                self._replace(other_id, other, dict(other.draft, **{what: doc.draft[what]}))
+                self.spread.append((other_id, other.rev))
+        return dict(self.changes(), count=len(self.spread))
+
+    def undo_everywhere(self, data=None):
+        """Undo that, except on any panel you've changed since."""
+        for pid, rev in self.spread:
+            if pid in self.docs and self.docs[pid].rev == rev:
+                self._step_back(pid, self.docs[pid])
+        self.spread = []
+        return self.changes()
 
     # ---- your own color sets: saved straight away, and separate from the panel ----
     def save_set(self, data):
@@ -182,22 +471,26 @@ class Session:
         at = self._set_at(name)
         if at is not None and data.get("replace") is True:
             new["name"] = self.sets[at]["name"]
-            self.sets = self.store.save_sets(self.sets[:at] + [new] + self.sets[at + 1:])
+            self._use_sets(self.sets[:at] + [new] + self.sets[at + 1:])
         else:
-            self.sets = self.store.save_sets(self.sets + [new])
+            self._use_sets(self.sets + [new])
         return self.changes()
 
     def rename_set(self, data):
         at, to = self._set_at(data.get("name")), panels.clean_set_name(data.get("to"))
         if at is not None:
-            self.sets = self.store.save_sets(self.sets[:at] + [dict(self.sets[at], name=to)] + self.sets[at + 1:])
+            self._use_sets(self.sets[:at] + [dict(self.sets[at], name=to)] + self.sets[at + 1:])
         return self.changes()
 
     def delete_set(self, data):
         at = self._set_at(data.get("name"))
         if at is not None:
-            self.sets = self.store.save_sets(self.sets[:at] + self.sets[at + 1:])
+            self._use_sets(self.sets[:at] + self.sets[at + 1:])
         return self.changes()
+
+    def _use_sets(self, sets):
+        self.sets = self.store.save_sets(sets)
+        self.stamp += 1
 
     def _set_at(self, name):
         name = name.casefold() if isinstance(name, str) else None
@@ -219,10 +512,12 @@ class Session:
     def changes(self, data=None):
         """Everything that can change."""
         labels, notes = self.preview.labels()
-        return {"rev": self.rev, "panel": self.draft, "unsaved": self.draft != self.saved,
-                "can_undo": bool(self.undo_list), "can_redo": bool(self.redo_list),
-                "is_original": self.draft == self.store.original(), "labels": labels, "sets": self.sets,
-                "notes": panels.check(self.draft) + notes,
+        doc = self.doc
+        return {"stamp": self.stamp, "id": self.current, "rev": doc.rev, "panel": doc.draft, "unsaved": doc.draft != doc.saved,
+                "can_undo": bool(doc.undo_list), "can_redo": bool(doc.redo_list), "labels": labels, "sets": self.sets,
+                "library": [{"id": pid, "name": d.draft["name"], "unsaved": d.draft != d.saved} for pid, d in self.docs.items()],
+                "switch": self.book.switch, "position": self.position, "at": self.book.current, "deleted": self.deleted,
+                "notes": panels.check(doc.draft, {pid: d.draft for pid, d in self.docs.items()}) + notes,
                 "can_show": [name for name in SITUATIONS if self.preview.can_show(name)],
                 "layout": {"places": self.preview.widget_places(), "room": layout.room(self.draft["widgets"]),
                            "fits": layout.where_fits(self.draft["widgets"])},
@@ -234,7 +529,7 @@ class Session:
                     presets=panels.PRESETS, styles=styles.CHOICES, themes=panels.THEMES,
                     states={k: {"title": t, "does": d} for k, (t, d) in panels.STATES.items()},
                     colors={k: {"title": t, "use": u} for k, (t, u) in panels.COLORS.items()},
-                    original_colors=self.store.original()["colors"], settings=self.settings,
+                    original_colors=self.first["colors"], settings=self.settings,
                     widgets={"kinds": {k: v._asdict() for k, v in layout.KINDS.items()},
                              "areas": {k: v._asdict() for k, v in layout.AREAS.items()},
                              "new": {k: layout.new(k) for k in layout.KINDS}, "parts": layout.PARTS,
@@ -243,7 +538,8 @@ class Session:
                              "max_minutes": layout.MAX_MINUTES, "note_letters": layout.NOTE_LETTERS},
                     situations={k: t for k, (t, _) in SITUATIONS.items()}, view=self.preview.defaults,
                     limits={"lines": panels.MAX_LINES, "line": panels.MAX_LINE, "name": panels.MAX_NAME,
-                            "choices": panels.MAX_CHOICES, "set_name": panels.MAX_SET_NAME},
+                            "choices": panels.MAX_CHOICES, "set_name": panels.MAX_SET_NAME, "panels": panels.MAX_PANELS,
+                            "panel_name": panels.MAX_PANEL_NAME, "on_position": panels.MAX_ON_POSITION},
                     modifiers=[[k, panels.key_name(k)] for k in MODIFIERS],
                     keys=[[k, panels.key_name(k)] for k in keys.SCAN if k not in MODIFIERS])
 
@@ -280,6 +576,21 @@ class Session:
             self.picked = [self.picked[0] + 1, key]
         return {}
 
+    def mfd_position(self, data):
+        """The MFD's 1/2/3 switch, while the preview is on the MFD."""
+        if data.get("position") in panels.POSITIONS:
+            self.position = data["position"]
+            self.book.go(self.position)
+            self._show(popup=True)
+        return {}
+
+    def mfd_step(self, data):
+        """SYM on the MFD, while the preview is on it."""
+        if type(data.get("by")) is int and data["by"] in (-1, 1):
+            self.book.step(self.position, data["by"])
+            self._show(popup=True)
+        return {}
+
     def view(self, data):
         self.preview.view(data.get("glow"), data.get("brightness"))
         return {}
@@ -297,11 +608,15 @@ class Session:
 
 class Editor:
     """Runs the preview in the main thread, and answers the page from others."""
-    GET = {"/api/state": "everything"}
-    POST = {"/api/panel": "change", "/api/undo": "undo", "/api/redo": "redo", "/api/save": "save",
-            "/api/discard": "discard", "/api/original": "original", "/api/show": "show", "/api/press": "press",
+    GET = {"/api/state": "everything", "/api/changes": "changes"}
+    POST = {"/api/panel": "change", "/api/undo": "undo", "/api/redo": "redo", "/api/save": "save", "/api/save-all": "save_all",
+            "/api/discard": "discard", "/api/select": "select", "/api/switch": "set_switch", "/api/library/add": "add_panel",
+            "/api/library/delete": "delete_panel", "/api/library/restore": "restore_panel",
+            "/api/everywhere": "use_everywhere", "/api/everywhere/undo": "undo_everywhere", "/api/show": "show", "/api/press": "press",
             "/api/let-go": "let_go", "/api/view": "view", "/api/pretty": "pretty", "/api/mode": "set_mode",
             "/api/settings": "save_settings", "/api/sets/save": "save_set", "/api/sets/rename": "rename_set", "/api/sets/delete": "delete_set"}
+
+    FROM_MFD = {"/api/mfd/button": "mfd_button", "/api/mfd/position": "mfd_position", "/api/mfd/step": "mfd_step"}
 
     def __init__(self, session, port=0):
         self.session = session
@@ -407,7 +722,7 @@ class Editor:
                         log.info("nothing has used the editor for a while, so it's closing")
                         break
         finally:
-            self.session.save_draft()
+            self.session.save_drafts()
             self.server.shutdown()
             self.server.server_close()
             self.session.preview.close()
@@ -438,7 +753,7 @@ class Editor:
             except Exception:
                 log.exception("and it couldn't go back to flying")
             return
-        status = json.dumps(dict(preview.status(), mfd=self.mfd(), picked=self.session.picked))
+        status = json.dumps(dict(preview.status(), mfd=self.mfd(), picked=self.session.picked, stamp=self.session.stamp))
         if changed or status != self.status or not self.body:
             if changed or not self.body:
                 squeeze = zlib.compressobj(1, zlib.DEFLATED, 31)       # gzip, quickly
@@ -454,11 +769,17 @@ class Editor:
     def next_frame(self, after, have):
         """Wait for something new: (number, picture's number, status, picture), or None. There's no picture if
         the page already has it."""
-        self.watch()
-        with self.news:
-            if not self.news.wait_for(lambda: self.stopping or (self.no and self.no != after), WAIT_S) or self.stopping:
+        end = time.monotonic() + WAIT_S
+        while True:
+            self.watch()          # it's still watching, even if nothing has moved for a while
+            with self.news:
+                left = max(0.0, end - time.monotonic())
+                if self.news.wait_for(lambda: self.stopping or (self.no and self.no != after), min(left, WATCHED_S / 3)):
+                    if self.stopping:
+                        return None
+                    return self.no, self.frame_no, self.status, b"" if have == self.frame_no else self.body
+            if left <= WATCHED_S / 3:
                 return None
-            return self.no, self.frame_no, self.status, b"" if have == self.frame_no else self.body
 
 
 class Server(ThreadingHTTPServer):
@@ -601,7 +922,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         name = self.editor.POST.get(path)
-        if name is None and path not in ("/api/mfd/show", "/api/mfd/button", "/api/stop"):
+        if name is None and path not in ("/api/mfd/show", "/api/stop", *self.editor.FROM_MFD):
             self._refuse(404, "Not found")
             return
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
@@ -623,9 +944,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/mfd/show":
             self._json(200, self.editor.set_show(data.get("on") is True))
-        elif path == "/api/mfd/button":
+        elif path in self.editor.FROM_MFD:
             if self.editor.mfd() == "showing":
-                self._run(self.editor.session.mfd_button, data)
+                self._run(getattr(self.editor.session, self.editor.FROM_MFD[path]), data)
             else:
                 self._json(200, {})        # the MFD's buttons only work here while the preview is on it
         elif path == "/api/stop":
@@ -640,8 +961,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, self.editor.call(fn, *args))
         except PanelError as e:
             self._json(422, {"error": str(e), "where": e.where})
-        except Conflict:
-            self._json(409, {"error": "This panel was also changed in another tab, so here's that version."})
+        except Conflict as e:
+            self._json(409, {"error": str(e)})
         except FutureTimeout:
             self._json(503, {"error": "The editor is busy. Try again."})
         except OSError as e:

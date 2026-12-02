@@ -52,6 +52,12 @@ class Mirror:
     def button(self, key, down):
         self._out.put(("/api/mfd/button", {"button": key, "down": down}))
 
+    def position(self, n):
+        self._out.put(("/api/mfd/position", {"position": str(n)}))
+
+    def step(self, by):
+        self._out.put(("/api/mfd/step", {"by": by}))
+
     def view(self, glow, brightness):
         self._out.put(("/api/view", {"glow": glow, "brightness": brightness}))
 
@@ -155,35 +161,3 @@ class Mirror:
             finally:
                 connection.close()
 
-
-class PanelFile:
-    """Notices when the saved panel changes, so saving in the editor updates the MFD straight away."""
-    EVERY_S = 0.5
-
-    def __init__(self, store):
-        self.store = store
-        self._seen = self._stamp()
-        self._next = 0.0
-
-    def _stamp(self):
-        try:
-            st = self.store.path.stat()
-            return st.st_mtime_ns, st.st_size
-        except OSError:
-            return None
-
-    def poll(self, now=None):
-        """The new panel if it has changed, or None. An unreadable one is never used."""
-        now = time.monotonic() if now is None else now
-        if now < self._next:
-            return None
-        self._next = now + self.EVERY_S
-        stamp = self._stamp()
-        if stamp is None or stamp == self._seen:
-            return None
-        self._seen = stamp
-        try:
-            return self.store.read(self.store.path)
-        except (OSError, ValueError) as e:
-            log.warning("the saved panel can't be read, so the MFD keeps the one it has: %s", e)
-            return None
