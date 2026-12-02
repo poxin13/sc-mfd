@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, keys, layout, panel as panels, styles
+from . import config, keys, layout, panel as panels, situation as situations, styles
 from .mirror import MAX_COMMANDS, usable as app_may_use
 from .book import Book, panel_popup
 from .panel import PanelError
@@ -96,6 +96,7 @@ class Session:
             problems.append(f"Your panels couldn't be set up ({e}).")
         problems += store.library()[1]
         self.book = Book(store)          # the saved panels and the switch, the same way the MFD app follows them
+        self._ships = (None, [])         # (when state.json changed, the ships you've sat in)
         self.position = "1"              # the switch position you're working on
         self.stamp = 1                   # goes up with every change, so pages know when to ask for the newest version
         self._rev = 0
@@ -358,6 +359,53 @@ class Session:
         self._show()
         return self.changes()
 
+    def set_auto(self, data):
+        """Choose the panel one switch position shows by itself in one situation, or none. Saved straight away. A panel
+        that isn't on that position yet is put on it too. was: the panel the page thought it had, so a change just made
+        somewhere else is never lost."""
+        position, key, pid, was = (data.get(k) for k in ("position", "situation", "panel", "was"))
+        if position not in panels.POSITIONS:
+            raise PanelError("The switch has positions 1, 2 and 3", "auto")
+        key = situations.clean_key(key)
+        if key is None:
+            raise PanelError("That isn't a situation, or a ship's name can't be like that", "auto")
+        self._refresh()
+        rules = {p: dict(r) for p, r in self.book.auto.items()}
+        if was != rules[position].get(key):
+            raise Conflict("That was just changed somewhere else, so here's the newest version.")
+        if pid in (None, ""):
+            rules[position].pop(key, None)
+        else:
+            if not isinstance(pid, str) or pid not in self.docs:
+                raise PanelError("That panel isn't in your library any more", "auto")
+            ids = list(self.book.switch[position])
+            if pid not in ids:
+                if len(ids) >= panels.MAX_ON_POSITION:
+                    raise PanelError(f"Position {position} already has {panels.MAX_ON_POSITION} panels. Take one off "
+                                     "first", "auto")
+                self._save_switch({**self.book.switch, position: ids + [pid]})
+            rules[position][key] = pid
+        self.store.save_auto(rules, self.docs)
+        self._refresh()
+        return self.changes()
+
+    def ships(self):
+        """The ships you've sat in, newest first, as the MFD app remembers them in state.json."""
+        path = self.store.folder / "state.json"
+        try:
+            stamp = path.stat().st_mtime_ns
+        except OSError:
+            return []
+        if stamp != self._ships[0]:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                found = data.get("ships") if isinstance(data, dict) else None
+                found = [s for s in found if situations.ship_name(s)] if isinstance(found, list) else []
+            except (OSError, ValueError):
+                found = []
+            self._ships = (stamp, [situations.ship_name(s) for s in found][:20])
+        return self._ships[1]
+
     def _refresh(self):
         before = dict(self.book.panels)
         if self.book.refresh():
@@ -521,6 +569,7 @@ class Session:
                 "can_undo": bool(doc.undo_list), "can_redo": bool(doc.redo_list), "labels": labels, "sets": self.sets,
                 "library": [{"id": pid, "name": d.draft["name"], "unsaved": d.draft != d.saved} for pid, d in self.docs.items()],
                 "switch": self.book.switch, "position": self.position, "at": self.book.current, "deleted": self.deleted,
+                "auto": self.book.auto, "ships": self.ships(),
                 "notes": panels.check(doc.draft, {pid: d.draft for pid, d in self.docs.items()}) + notes,
                 "can_show": [name for name in SITUATIONS if self.preview.can_show(name)],
                 "layout": {"places": self.preview.widget_places(), "room": layout.room(self.draft["widgets"]),
@@ -543,7 +592,9 @@ class Session:
                     situations={k: t for k, (t, _) in SITUATIONS.items()}, view=self.preview.defaults,
                     limits={"lines": panels.MAX_LINES, "line": panels.MAX_LINE, "name": panels.MAX_NAME,
                             "choices": panels.MAX_CHOICES, "set_name": panels.MAX_SET_NAME, "panels": panels.MAX_PANELS,
-                            "panel_name": panels.MAX_PANEL_NAME, "on_position": panels.MAX_ON_POSITION},
+                            "panel_name": panels.MAX_PANEL_NAME, "on_position": panels.MAX_ON_POSITION,
+                            "ship_rules": panels.MAX_SHIP_RULES, "ship_name": situations.MAX_SHIP_NAME,
+                            "ships_in_rule": situations.MAX_SHIPS_IN_RULE},
                     modifiers=[[k, panels.key_name(k)] for k in MODIFIERS],
                     keys=[[k, panels.key_name(k)] for k in keys.SCAN if k not in MODIFIERS])
 
@@ -614,7 +665,7 @@ class Editor:
     """Runs the preview in the main thread, and answers the page from others."""
     GET = {"/api/state": "everything", "/api/changes": "changes"}
     POST = {"/api/panel": "change", "/api/undo": "undo", "/api/redo": "redo", "/api/save": "save", "/api/save-all": "save_all",
-            "/api/discard": "discard", "/api/select": "select", "/api/switch": "set_switch", "/api/library/add": "add_panel",
+            "/api/discard": "discard", "/api/select": "select", "/api/switch": "set_switch", "/api/auto": "set_auto", "/api/library/add": "add_panel",
             "/api/library/delete": "delete_panel", "/api/library/restore": "restore_panel",
             "/api/everywhere": "use_everywhere", "/api/everywhere/undo": "undo_everywhere", "/api/show": "show", "/api/press": "press",
             "/api/let-go": "let_go", "/api/view": "view", "/api/pretty": "pretty", "/api/mode": "set_mode",

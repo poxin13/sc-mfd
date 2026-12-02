@@ -319,6 +319,7 @@ class Preview:
         app.popup, app.hit_until, app.misl_ignored, app.misl_preview_until = None, -1.0, False, -1.0
         app.signal_lost_until, app._eject_watch = -1.0, None    # an eject never carries into another situation
         app.fx.reset()                                          # ...and nor does any other effect
+        app.situation.reset()
         app.osb_flash = app.inner_flash = (0, -1.0)
         page.fg_ok, page._next_fg = True, -1.0
         self.keys.events.clear()

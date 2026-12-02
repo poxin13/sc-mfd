@@ -7,9 +7,11 @@ import copy
 import logging
 import time
 
+from . import situation as situations
 from .panel import FIRST, POSITIONS
 
 log = logging.getLogger("scmfd.book")
+AUTO = ("auto",)       # auto.json, among the files to look at for changes (panels are strings, switch.json is None)
 
 
 def panel_popup(position, name, place):
@@ -27,6 +29,7 @@ class Book:
         self.store = store
         self.panels = {}       # id -> panel, in order
         self.switch = {}       # position -> its panels
+        self.auto = {}         # position -> {situation key: panel}: what it shows by itself (see situation.py)
         self.visiting = None   # a panel you opened that isn't on this position, until you move the switch or use SYM
         self.current = {}
         self._seen, self._next = {}, 0.0
@@ -40,7 +43,8 @@ class Book:
     def _stamps(self):
         """What to compare to notice changes: file -> when it changed, and its size."""
         out = {}
-        for name, path in [(pid, self.store.file(pid)) for pid in self.store.ids()] + [(None, self.store.switch_path)]:
+        for name, path in [(pid, self.store.file(pid)) for pid in self.store.ids()] + \
+                [(None, self.store.switch_path), (AUTO, self.store.auto_path)]:
             try:
                 st = path.stat()
                 out[name] = (st.st_mtime_ns, st.st_size)
@@ -59,10 +63,10 @@ class Book:
     def refresh(self):
         """Read whatever has changed. True if anything's different. A panel that can't be read keeps the version
         that's already here."""
-        before = self.panels, self.switch
+        before = self.panels, self.switch, self.auto
         stamps, seen, found = self._stamps(), dict(self._seen), {}
         for pid in stamps:
-            if pid is None:
+            if pid is None or pid == AUTO:
                 continue
             panel = self.panels.get(pid)
             if panel is None or stamps[pid] != seen.get(pid):
@@ -86,8 +90,14 @@ class Book:
             log.warning("switch.json is busy, so it'll be read again: %s", e)
             stamps[None] = None
             self._use_switch(self.store.tidy_switch({"positions": self.switch}, self.panels))
+        try:
+            self.auto = self.store.auto(self.panels)
+        except OSError as e:
+            log.warning("auto.json is busy, so it'll be read again: %s", e)
+            stamps[AUTO] = None
+            self.auto = self.store.tidy_auto({"positions": self.auto}, self.panels)
         self._seen = stamps
-        return (self.panels, self.switch) != before
+        return (self.panels, self.switch, self.auto) != before
 
     def _use_switch(self, switch):
         for position in POSITIONS:
@@ -136,6 +146,20 @@ class Book:
             ids[ids.index(self.current[position])] = pid
             self.store.save_switch(switch, self.panels)
         self.switch, self.current[position], self.visiting = switch, pid, None
+
+    def best(self, position, now):
+        """The panel this position shows by itself for what you're doing (a situation.Now), or None if it has none for
+        that. The most particular situation that fits wins. Only panels that are on the position count."""
+        best = None
+        for key, pid in self.auto.get(position, {}).items():
+            score = situations.fits(key, now)
+            if score is not None and pid in self.switch[position] and (best is None or score > best[0]):
+                best = (score, pid)
+        return best and best[1]
+
+    def choose(self, position, pid):
+        """Show this panel on this position: it changed by itself."""
+        self.current[position], self.visiting = pid, None
 
     def place(self, position):
         """(which one this is, how many there are) on this position, or None for one you opened from elsewhere."""

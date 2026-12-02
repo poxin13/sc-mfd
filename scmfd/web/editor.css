@@ -250,6 +250,12 @@ main {
 .field > label, .field > .name, legend { font-weight: 600; font-size: 14px; padding: 0; }
 .row { display: flex; align-items: center; gap: 8px; }
 .row.wrap { flex-wrap: wrap; }
+.auto { margin: 10px 0; }
+.auto .situation { display: block; margin-bottom: 4px; font-size: 14px; }
+.auto .situation .hint { color: var(--quiet); }
+.auto .row + .row { margin-top: 6px; }
+.auto .row > select, .auto .row > input { flex: 1; min-width: 0; }
+.auto select.problem { outline: 1px solid var(--bad); }
 .row button[aria-pressed="true"] { border-color: var(--accent); }
 .row > .grow { flex: 1; min-width: 0; }
 .check { display: flex; align-items: center; gap: 9px; cursor: pointer; }

@@ -64,7 +64,6 @@ class Effects:
         self.dim_k = 0.0        # how far the labels and lights have dimmed because the game isn't in front, 0-1
         self.link = None        # ("up" or "down", when it started)
         self.dead = None        # when you died, while you're dead
-        self._seat = self._power = None
         self._events_since, self._events_done = time.time(), set()
         gl = getattr(self.app, "gamelog", None)
         self._deaths_done = {when for when, text, *_ in self._log_lines(gl)} if gl is not None else set()
@@ -94,14 +93,16 @@ class Effects:
         return self.dead is not None
 
     # ---- following the game --------------------------------------------------------------
-    def update(self, dt):
+    def update(self, dt, changes=()):
+        """changes: what the game says has changed, from scmfd/situation.py."""
         if not self.live:
             return
         app = self.app
         target = 1.0 if self.on("dim") and self._paused() else 0.0
         step = min(dt, 0.1) / DIM_S
         self.dim_k = min(target, self.dim_k + step) if target > self.dim_k else max(target, self.dim_k - step)
-        self._follow_seat(app.tel)
+        for change in changes:
+            self._follow(*change)
         self._follow_events()
         if self.link is not None and app.t - self.link[1] > (LINK_UP_S if self.link[0] == "up" else LINK_DOWN_S):
             self.link = None
@@ -112,28 +113,22 @@ class Effects:
     def _paused(self):
         return bool(getattr(self.app.page, "paused", False))
 
-    def _follow_seat(self, tel):
-        """Sitting down, getting up, and the ship's power, from the game's telemetry."""
-        seat = (tel.ship, tel.locomotion) if tel.live else None
-        power = tel.power.get("PWR") if seat is not None and tel.ship and tel.locomotion == "SEATED" else None
-        was, was_power = self._seat, self._power
-        self._seat, self._power = seat, power
-        if was is None or seat is None or was[1] is None:
-            return          # it's only just started saying: that's not a change
+    def _follow(self, kind, *what):
+        """Sitting down, getting up, and the ship's power."""
         app = self.app
-        seated, was_seated = seat[1] == "SEATED" and bool(seat[0]), was[1] == "SEATED" and bool(was[0])
         ejecting = app._eject_watch is not None or app.t < app.signal_lost_until
-        if seated and (not was_seated or seat[0] != was[0]):
+        if kind == "sit":
+            ship, role = what
             if self.dead is not None:
-                log.info("effect: you're seated in %s, so you're not dead any more", seat[0])
+                log.info("effect: you're seated in %s, so you're not dead any more", ship)
                 self.dead = None
             if not ejecting:
-                self._link_up(seat[0], tel.crew_role)
-        elif was_seated and not seated and seat[1] is not None:
+                self._link_up(ship, role)
+        elif kind == "stand":
             if not ejecting and self.dead is None:
-                self._link_down(was[0])
-        elif seated and seat[0] == was[0] and None not in (power, was_power) and power != was_power:
-            self._ship_power(power, seat[0])
+                self._link_down(what[0])
+        elif kind == "power":
+            self._ship_power(*what)
 
     @staticmethod
     def _log_lines(gl):

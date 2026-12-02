@@ -720,9 +720,116 @@ async function useEverywhere(what) {
   }
 }
 
+// ---- panels that change by themselves: for each switch position, one panel for each situation (situation.py)
+const SITUATIONS_ = [["foot", "On foot", "or in EVA"], ["seat", "In a ship", "any seat"],
+  ["seat:PILOT", "Pilot seat", ""], ["seat:GUNNER", "Gunner seat", "such as the MOLE's mining turrets"]];
+const SEATS = [["", "Any seat"], ["PILOT", "Pilot seat"], ["GUNNER", "Gunner seat"]];
+const shipTyped = {};        // position -> [the ship's name you're typing, its seat], so a redraw doesn't lose them
+
+function situationTitle(key) {
+  const base = SITUATIONS_.find(([k]) => k === key);
+  if (base) return base[1];
+  const [, ships, role] = key.split(":");
+  const names = ships.split(", ");
+  const which = names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0];
+  return `In a ${which}${role ? `: ${role.toLowerCase()} seat` : ""}`;
+}
+
+/** Where this panel shows by itself: ["on foot (1)", ...]. */
+function autoUses(pid) {
+  return Object.entries(now.auto || {}).flatMap(([position, rules]) => Object.entries(rules)
+    .filter(([, p]) => p === pid).map(([key]) => {
+      const title = situationTitle(key);            // ships' names stay in capitals
+      return `${title[0].toLowerCase()}${title.slice(1)} (${position})`;
+    }));
+}
+
+async function setAuto(position, situation, pid) {
+  const was = (now.auto[position] || {})[situation] ?? null;
+  return command("/api/auto", { position, situation, panel: pid || null, was });
+}
+
+/** One situation's panel. Any panel in your library: one that isn't on the position yet goes on it too. */
+function autoPicker(position, situation, value, none, pick = (v) => setAuto(position, situation, v)) {
+  const on = now.switch[position] || [];
+  const others = `Others (also puts it on position ${position})`;
+  const options = [["", none], ...on.map((pid) => [pid, nameOf(pid)]),
+    ...now.library.filter((p) => !on.includes(p.id)).map((p) => [p.id, p.name, others])];
+  const node = select(options, value || "", pick, `auto ${position} ${situation}`);
+  node.setAttribute("aria-label", `${situationTitle(situation)}, on position ${position}`);
+  if (value && !on.includes(value)) {       // taken off the position since: it doesn't count until it's back
+    node.classList.add("problem");
+    node.title = `${nameOf(value)} isn't on position ${position} any more, so this doesn't count`;
+  }
+  return node;
+}
+
+const autoOpen = new Set();   // positions with nothing chosen yet that you've opened to set up
+
+function autoRow(title, about, ...controls) {
+  return el("div", { className: "auto" }, el("span", { className: "situation" }, title, about && el("span", { className: "hint" }, ` \u00b7 ${about}`)),
+    el("div", { className: "row" }, ...controls));
+}
+
+function autoPosition(position) {
+  const rules = now.auto[position] || {};
+  const any = Object.keys(rules).length;
+  const head = el("span", { className: "name" }, `Position ${position}${any ? "" : ": by hand only"}`);
+  const section = (...children) => el("section", { className: "field", role: "group", ariaLabel: `Position ${position}` }, head, ...children);
+  if (!any && !autoOpen.has(position)) {
+    return section(el("div", {}, button("Choose panels for situations", () => { autoOpen.add(position); draw(); })));
+  }
+  const rows = SITUATIONS_.map(([key, title, about]) => autoRow(title, about,
+    autoPicker(position, key, rules[key], key.startsWith("seat:") ? "Same as in a ship" : "Nothing: keep what's showing")));
+  const ships = Object.entries(rules).filter(([key]) => key.startsWith("ship:"));
+  for (const [key, pid] of ships) {
+    rows.push(autoRow(situationTitle(key), "", autoPicker(position, key, pid, "Nothing (take this ship off)"),
+      Object.assign(button("\u2715", () => setAuto(position, key, null), "plain remove"),
+        { title: "Take this ship off", ariaLabel: `Take this off: ${situationTitle(key)}` })));
+  }
+  if (ships.length < info.limits.ship_rules) {
+    const typed = shipTyped[position] ||= ["", ""];
+    const name = el("input", {
+      type: "text", className: "caps", value: typed[0], maxLength: (info.limits.ship_name + 2) * info.limits.ships_in_rule,
+      placeholder: "MOLE, PROSPECTOR",
+      spellcheck: false, data: { name: `auto ${position} ship` }, on: { input: (e) => { typed[0] = e.target.value; } },
+    });
+    name.setAttribute("list", "ships-seen");
+    name.setAttribute("aria-label", "Ships' names, or parts of them, with commas between");
+    const seat = select(SEATS, typed[1], (v) => { typed[1] = v; }, `auto ${position} seat`);
+    seat.setAttribute("aria-label", "Which seat");
+    const panelFor = autoPicker(position, "ship:NEW", "", "Its panel\u2026", async (pid) => {
+      const ship = typed[0].trim().toUpperCase().split(/\s+/).join(" ");
+      if (!ship) {
+        toast("Type a ship's name first, or part of it: MOLE is any ship with MOLE in its name, and MOLE, PROSPECTOR is either.");
+        draw();
+        return;
+      }
+      if (await setAuto(position, `ship:${ship}${typed[1] ? `:${typed[1]}` : ""}`, pid)) shipTyped[position] = ["", ""];
+      draw();
+    });
+    panelFor.setAttribute("aria-label", "Its panel");
+    rows.push(el("div", { className: "auto" }, el("span", { className: "situation" }, "In a particular ship",
+      el("span", { className: "hint" }, " \u00b7 names or parts of them, with commas between")), el("div", { className: "row" }, name, seat),
+    el("div", { className: "row" }, panelFor)));
+  }
+  return section(...rows);
+}
+
+function autoSection() {
+  const seen = el("datalist", { id: "ships-seen" }, ...(now.ships || []).map((s) => el("option", { value: s })));
+  return [el("hr"), el("div", { className: "field" }, el("span", { className: "name" }, "Changes by itself"),
+    el("p", { className: "hint" }, "Each switch position can show a panel by itself for what you're doing in the game, one "
+      + "panel for each situation. The most particular one wins: a ship and seat, then a ship, then a kind of seat, then any "
+      + "seat. If nothing fits, the panel that's showing stays. SYM and MENU still choose by hand, until what you're doing "
+      + "changes. It needs the game's telemetry, and it can be switched off in Settings."),
+    seen), ...Object.keys(now.switch).map(autoPosition)];
+}
+
 function panelsPane() {
   const full = now.library.length >= info.limits.panels;
   const on = positionsOf(id);
+  const uses = now.auto ? autoUses(id) : [];
   const name = el("input", {
     type: "text", value: panel.name, className: "caps", spellcheck: false, maxLength: info.limits.panel_name, data: { name: "panel name" },
     on: {
@@ -736,13 +843,15 @@ function panelsPane() {
   const list = (text) => (text.length > 1 ? `${text.slice(0, -1).join(", ")} and ${text.at(-1)}` : text[0]);
   const parts = [el("div", { className: "head" }, el("h2", {}, "Panels"), el("span", {}, `${now.library.length} of ${info.limits.panels}`)),
     problemLine(),
-    field("This panel's name", name, `Up to ${info.limits.panel_name} letters. ${on.length ? `It's on switch position${on.length > 1 ? "s" : ""} ${list(on)}.` : "It isn't on the switch."}`),
+    field("This panel's name", name, `Up to ${info.limits.panel_name} letters. ${on.length ? `It's on switch position${on.length > 1 ? "s" : ""} ${list(on)}.` : "It isn't on the switch."}`
+      + (uses.length ? ` It shows by itself ${list(uses)}.` : "")),
     el("div", { className: "row wrap" }, Object.assign(button("Make a copy", () => addPanel("copy")), { disabled: full }),
       now.library.length > 1 && button(`Delete ${panel.name}`, () => deletePanel(id), "plain remove"))];
   if (now.library.length > 1) {
     parts.push(el("div", { className: "field" }, el("span", { className: "name" }, "Use on every panel"),
       el("div", { className: "row wrap" }, button("These colors", () => useEverywhere("colors")), button("This style", () => useEverywhere("style")))));
   }
+  if (now.auto) parts.push(...autoSection());
   parts.push(el("hr"), el("div", { className: "field" }, el("span", { className: "name" }, "All your panels"),
     el("p", { className: "hint" }, "To change what's on the switch, use \u21C4 and + above the preview. It's saved straight away."),
     el("ul", { className: "library" }, ...now.library.map((p) => {
@@ -751,7 +860,8 @@ function panelsPane() {
       fillName(pick, p);
       pick.dataset.name = `library ${p.id}`;
       pick.setAttribute("aria-pressed", String(p.id === id));
-      return el("li", {}, pick, el("span", {}, at.length ? `On ${list(at)}` : "Not on the switch"));
+      const by = now.auto ? autoUses(p.id) : [];
+      return el("li", {}, pick, el("span", {}, (at.length ? `On ${list(at)}` : "Not on the switch") + (by.length ? `, ${list(by)}` : "")));
     }))),
   el("div", { className: "field" }, el("span", { className: "name" }, "Add a panel"),
     el("div", { className: "gallery" }, add("blank", "Blank", "Nothing on it, in these colors"),
@@ -776,6 +886,7 @@ function panelsPane() {
   parts.push(el("hr"), el("div", { className: "tip" }, el("strong", {}, "On the MFD"),
     el("ul", {}, el("li", {}, "The 1/2/3 switch shows that position's panel."),
       el("li", {}, "SYM moves between panels on the same position."),
+      el("li", {}, "A position can also change panels by itself, for what you're doing in the game."),
       el("li", {}, "In MENU, press a panel to open it. Hold it to put it on the position you're on."))));
   return parts;
 }
@@ -1825,6 +1936,9 @@ function settingsPane() {
       ] : []),
       el("p", { className: "hint" }, "Any button ends an effect and still does its job. HIT and missile alerts still show over "
         + "them, except once you've ejected or died, when they aren't yours. Each one is in the preview's situations.")),
+    s.auto_panels !== undefined && section("Panels",
+      onOff("auto_panels", "Change panels by themselves, as each switch position says in the Panels tab", s.auto_panels, "auto-panels"),
+      el("p", { className: "hint" }, "Off, the switch, SYM and MENU are the only ways to change panels.")),
     section("Button sounds",
       field("Sound", choose("sound", s.sounds, s.sound, "sound"), "Only buttons make sounds, never alerts."),
       field("Volume", choose("sound-volume", s.volumes.map((v) => [v, `${v}%`]), s.volume, "sound-volume", off)),

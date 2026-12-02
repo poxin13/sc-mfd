@@ -35,6 +35,7 @@ from .render import (BASE, BLACK_MARK_PX, EDGE_LINE_PX, MARK_PX, Painter, apply_
                      osb_edge_point, osb_hit)
 from .screen import Screen, find_screen  # noqa: E402
 from .sctelemetry import GameTelemetry  # noqa: E402
+from .situation import Situation, describe as describe_situation  # noqa: E402
 from .sounds import KINDS as SOUND_KINDS, STYLES as SOUND_STYLES, VOLUMES as SOUND_VOLUMES, ButtonSounds  # noqa: E402
 from .telemetry import LiveTelemetry  # noqa: E402
 from .tray import SEPARATOR, Item, Tray  # noqa: E402
@@ -65,6 +66,7 @@ FADE_STEPS_HZ = 20                    # the missile fade changes the lights at m
 REFUEL_NEWS_S = 60                    # REFUEL COMPLETE only for one this recent, not old ones already in Game.log
 FLASH_PREVIEW_S = (1.5, 2.5)          # choosing a brightness shows it: HIT's blink, then the missile fade
 SIGNAL_LOST_S = 5.0                  # after an eject: SIGNAL LOST, this long (any button ends it sooner)
+SHIPS_KEPT = 20                       # ships you've sat in, newest first, for the editor to suggest
 EJECT_WATCH_S = 3.0                   # after EJECT is sent: how long the game has to say you've left the ship
 #                                       (in game it said so within 0.7 s; any longer and getting up out of a seat
 #                                       that can't eject could be taken for an eject)
@@ -176,6 +178,8 @@ class App:
                                 wake_min=_whole(pcfg.get("wake_min"), 5, 1, 1440),
                                 now=self.clock(), awake=not self.background)
         self.lights = _whole(st.get("lights"), 50, 0, 100)           # button lights, percent
+        ships = st.get("ships") if isinstance(st.get("ships"), list) else []
+        self.ships_seen = [s for s in ships if isinstance(s, str) and s][:SHIPS_KEPT]     # newest first
         flash = self.cfg["alert_lights"].get("flash")
         self.alert_flash = flash if flash in FLASH_CHOICES and type(flash) is int else 0     # percent, 0 = off
         self._flash_preview_at = -99.0
@@ -244,6 +248,11 @@ class App:
         # short effects that follow the game (each one can be switched off in Settings): not in snapshots, whose
         # ship data is made up one picture at a time, but in the MFD app and the editor's preview
         self.fx = Effects(self, live=not args.snapshot or bool(getattr(args, "editor", False)))
+        self.situation = Situation()     # what you're doing in the game, for the effects and the panels
+        # panels that change by themselves: only in the MFD app (never in snapshots or the editor's preview, which
+        # shows the one panel you're editing)
+        self.auto_live = not args.snapshot
+        self._by_hand = None             # what you were doing when you chose a panel with SYM or MENU
 
     # ---- setup ----------------------------------------------------------------
     def start(self):
@@ -560,11 +569,13 @@ class App:
         if self.book is None or panel_id not in self.book.panels:
             self.popup_text("PANEL NOT FOUND" if panel_id else "NO PANEL CHOSEN")
             return
+        self._by_hand = self.situation.now
         self.book.open(str(self.profile), panel_id)
         self.show_panel(panel_id)
 
     def put_here(self, panel_id):
         """Put a panel on this switch position, in place of the one it's showing. Saved straight away."""
+        self._by_hand = self.situation.now
         try:
             self.book.put_here(str(self.profile), panel_id)
         except (OSError, ValueError) as e:
@@ -580,7 +591,50 @@ class App:
         """SYM: the next or previous panel on this position. From another page, it just goes back to the panel."""
         position = str(self.profile)
         on_panel = self.page is self.pages["SHIP"]
+        if on_panel:
+            self._by_hand = self.situation.now
         self.show_panel(self.book.step(position, by) if on_panel else self.book.at(position))
+
+    # ---- panels that change by themselves ------------------------------------------------
+    def _auto_want(self, position):
+        """The panel this position shows by itself for what you're doing now, or None."""
+        now = self.situation.now
+        if (not self.auto_live or self.book is None or not self.cfg["auto_panels"].get("enabled", True)
+                or now is None or now.where not in ("seat", "foot")):
+            return None
+        return self.book.best(position, now)
+
+    def _auto_waits(self):
+        """Something's going on, so a panel that changes by itself waits until it's over."""
+        page = self.pages["SHIP"]
+        return (self.page is not page or self.mirroring or self.t < self.panel_guard
+                or any(act not in HELD_ACTIONS for act in self.held)       # (the 1/2/3 switch is always held)
+                or page.hold is not None or page.prompting or page.warning_up or page.action_down is not None
+                or self.t < self.signal_lost_until or self.fx.dead is not None)
+
+    def _update_auto(self):
+        """Show the panel this position has for what you're doing. A panel you chose with SYM or MENU stays until
+        what you're doing changes."""
+        if self._by_hand is not None:
+            if self._by_hand == self.situation.now:
+                return
+            self._by_hand = None
+        position = str(self.profile)
+        want = self._auto_want(position)
+        if want is None or (want == self.book.at(position) and want == self.panel_id) or self._auto_waits():
+            return
+        log.info("auto panel: %s, so position %s shows %s", describe_situation(self.situation.now), position,
+                 self.book.panels[want]["name"])
+        self.book.choose(position, want)
+        self.show_panel(want)
+
+    def _remember_ship(self):
+        """The ships you've sat in, newest first, so the editor can suggest them."""
+        now = self.situation.now
+        if self.args.snapshot or now is None or now.where != "seat" or self.ships_seen[:1] == [now.ship]:
+            return
+        self.ships_seen = [now.ship] + [s for s in self.ships_seen if s != now.ship][:SHIPS_KEPT - 1]
+        self.mark_dirty()
 
     def _follow_book(self):
         """Something changed in your library, or on the switch."""
@@ -775,6 +829,7 @@ class App:
             "animation": bool(self.cfg["startup_animation"].get("enabled", True)),
             "signal_lost": bool(self.cfg["eject"].get("signal_lost", True)),
             "effects": {name: self.fx.on(name) for name in EFFECT_NAMES},
+            "auto_panels": bool(self.cfg["auto_panels"].get("enabled", True)),
             "sound": self.sounds.style, "sounds": [list(x) for x in SOUND_STYLES.items()], "volume": self.sounds.volume,
             "volumes": list(SOUND_VOLUMES), "sound_problem": bool(self.sounds.problem),
             "startup": bool(self._starts_with_windows),
@@ -883,6 +938,9 @@ class App:
         elif name == "signal-lost" and value in ("on", "off"):
             self.cfg["eject"]["signal_lost"] = value == "on"
             save_config(self.cfg)
+        elif name == "auto-panels" and value in ("on", "off"):
+            self.cfg["auto_panels"]["enabled"] = value == "on"
+            save_config(self.cfg)
         elif name == "effect":
             which, _, on = value.partition(":")
             if which in EFFECT_NAMES and on in ("on", "off"):
@@ -956,6 +1014,11 @@ class App:
         self.profile = n
         if self.book is not None:
             panel_id = self.book.go(str(n))
+            self._by_hand = None
+            want = self._auto_want(str(n))           # the panel this position has for what you're doing
+            if want is not None:
+                self.book.choose(str(n), want)
+                panel_id = want
             if self.page.exclusive:
                 self._load_panel(panel_id)
             else:
@@ -1361,7 +1424,11 @@ class App:
             self._follow_book()
         self.tel.update(dt)
         self._update_eject()
-        self.fx.update(dt)
+        changes = self.situation.update(self.tel, self.t)
+        self._remember_ship()
+        if self.book is not None:
+            self._update_auto()              # before the effects, so DATA LINK brings in the new panel
+        self.fx.update(dt, changes)
         self.page.update(dt)
         self._update_alerts()
         self._update_news()
@@ -1397,6 +1464,8 @@ class App:
             state["backlight"] = self.backlight
         if self.book is not None:
             state["panels"] = dict(self.book.current)
+        if self.ships_seen:
+            state["ships"] = list(self.ships_seen)
         save_state(state)
 
     # ---- drawing --------------------------------------------------------------

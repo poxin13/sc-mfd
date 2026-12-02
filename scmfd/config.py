@@ -102,6 +102,11 @@ DEFAULTS = {
         # after EJECT is sent, the screen shows SIGNAL LOST for a moment, as if the ship's feed had cut out
         "signal_lost": True,
     },
+    "auto_panels": {
+        # each switch position can show a panel by itself for what you're doing in the game (set in the editor's
+        # Panels tab, saved in auto.json): this switches all of that on or off
+        "enabled": True,
+    },
     "effects": {
         # Short effects, each one on or off. dim: the button labels and lights dim while the game isn't the window in
         # front. link: DATA LINK and the ship's name when you sit down, and a flicker when you get up. ship_power:

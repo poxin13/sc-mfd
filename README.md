@@ -83,13 +83,41 @@ at least one.
 - **Nothing carries over when the panel changes.** Keys being held are let go, and prompts and menus are cancelled, so
   EJECT always asks again. **For the first quarter of a second, the new panel's buttons do nothing**, in case you were
   still pressing one on the last panel. MENU and MISL CLR always work.
-- **Panels never change by themselves**, except if you swap or delete the one that's showing, such as in the editor.
+- **Panels only change by themselves if you've set a position to**, as below, or if you swap or delete the one that's
+  showing, such as in the editor.
 - **A button that opens a panel never sends anything**, so it works on foot and while the game isn't active.
 - **Buttons that Star Citizen reads itself, such as Repair all, work on every panel**, even blank ones, because the
   game sees the MFD's buttons directly. "Things to check" tells you if you use one for something else.
 - **Deleted panels can be put back** from **Recently deleted**, with any unsaved changes. A new panel never gets a
   deleted one's ID, so a button can't open the wrong panel.
 - **Use on every panel** copies a panel's colors or style to all the others. You can undo it, and you still need to save.
+
+### Panels that change by themselves
+
+Each switch position can show a panel by itself for what you're doing in the game: say an on-foot panel when you get
+up, your ship panel when you sit down, and a mining panel in a MOLE or a Prospector. In the editor's **Panels** tab,
+under **Changes by itself**, each position has one dropdown for each situation:
+
+| Situation | When |
+|---|---|
+| **On foot** | On foot or in EVA, inside a ship or out (the game doesn't say which) |
+| **In a ship** | Seated in any ship, in any seat |
+| **Pilot seat**, **Gunner seat** | That kind of seat, in any ship. The MOLE's mining turrets are gunner seats. Leave them as "Same as in a ship" if they don't need their own panel. |
+| **In a particular ship** | One or more ships, by name or part of it, with commas between: `MOLE, PROSPECTOR, ROC` for your mining ships. Each word only has to start a word of the ship's name, as the game gives it, so `PROSP` is the MISC PROSPECTOR and `DRAKE` is any Drake ship. It can be for any seat, or just the pilot or gunner seat. Ships you've sat in are suggested. Up to 8 for each position, with up to 6 names each. |
+
+- **Any ship works, even one that's new to the game:** it's only ever matched by the name the game gives it, so
+  there's nothing to update. Add a new ship's name to a list when you start flying it.
+- **Each situation has one panel**, and one panel can have several situations. Choosing a panel that isn't on that
+  position yet puts it on it too. It's saved straight away.
+- **The most particular situation that fits wins:** a ship and seat, then a ship, then a kind of seat, then any seat.
+  If nothing fits, the panel that's showing stays. A position with nothing chosen works as before.
+- **The 1/2/3 switch picks which set applies,** because the app can't move it. Moving it shows that position's panel
+  for what you're doing straight away. So position 1 could change by itself and position 2 not.
+- **You always win:** a panel you choose with SYM or MENU stays until what you're doing changes. It never changes while
+  you're holding a button, PRESS AGAIN or the turret menu is up, in MENU, during Show on MFD, SIGNAL LOST or after you
+  die: it waits until that's over. Sitting down, the new panel is what DATA LINK brings in.
+- **It needs the game's [telemetry](#star-citizens-telemetry),** and only goes by what the game says clearly. You can
+  switch it all off in **Settings**. `scmfd.log` has an `auto panel` line for each change, saying why.
 
 ### Widgets
 
@@ -266,6 +294,7 @@ changing it. If the switch was just changed somewhere else, the editor shows you
 |---|---|---|
 | `panels\` | Your saved panels, one file each. `ship.json` is the first. | editor |
 | `switch.json` | Which panels are on each switch position | editor and MFD app |
+| `auto.json` | The panel each position shows by itself, for each situation | editor |
 | `colors.json` | Your own color sets | editor |
 | `original\ship.json` | The panel you started with, if it came from older settings. It's never changed. | once |
 | `older\` | The last 20 saved versions of each panel, deleted panels, and copies of any files that couldn't be read | either one |
@@ -326,6 +355,7 @@ tests/          run each with python
   test_groups.py    groups on any side, in every style
   test_eject.py     EJECT's big warning, and SIGNAL LOST after it
   test_effects.py   the effects: dimming, the data link, the ship's power and death
+  test_auto_panels.py    panels that change by themselves, from the game's telemetry to the editor's tables
   test_update.py    a newer editor replacing an older one
   check_my_panel.py    for the author: compares a panel that's been through the editor with a private record of
                        an earlier version, then again with a library, after showing other panels

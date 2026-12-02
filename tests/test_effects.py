@@ -15,7 +15,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import pygame  # noqa: E402
 
 import scmfd.app as A  # noqa: E402
-from scmfd import config, crt, effects as FX, keys as K, mirror, pages, panel as P  # noqa: E402
+from scmfd import config, crt, effects as FX, keys as K, mirror, pages, panel as P, situation as SIT  # noqa: E402
 from scmfd.lights import percent_to_level  # noqa: E402
 
 
@@ -73,6 +73,11 @@ def step(secs, dt=0.02):
         app.update(dt)
 
 
+def settle():
+    """Long enough for what the game says to count (see situation.py), and a moment more."""
+    step(SIT.SETTLE_S + 0.04)
+
+
 def words():
     drawn.clear()
     app.render()
@@ -125,6 +130,7 @@ def fresh(ship="RSI ZEUS CL", locomotion="SEATED"):
     app.goto("SHIP", remember=False)
     app.page.fg_ok, app.page._next_fg = True, -1.0
     app.fx.reset()
+    app.situation.reset()
     step(0.5)
     sent.clear()
     said.lines.clear()
@@ -190,13 +196,16 @@ print("the game isn't in front: labels, marks and lights fade down to dim, and b
 # ---- sitting down: DATA LINK, the buttons come in from the top, and the lights come up
 fresh(None, "ON_FOOT")
 seat()
-step(0.04)
+step(0.1)
+assert app.fx.link is None, "not until it's settled: the game may not have said which seat yet"
+settle()
 assert app.fx.link is not None and app.fx.link[0] == "up", "you sat down"
 kind, (title, name, _), _ = app.popup
 assert kind == "link" and title == "DATA LINK · PILOT" and name == "RSI ZEUS CL", app.popup
 assert any("data link with RSI ZEUS CL (PILOT)" in line for line in said.lines), said.lines
 w = words()
-assert "DATA LINK · PILOT" in w and w.count("RSI ZEUS CL") == 1 and "R" in w, \
+assert "DATA LINK · PILOT" in w and w.count("RSI ZEUS CL") == 1 and \
+    any(t and t != "RSI ZEUS CL" and "RSI ZEUS CL".startswith(t) for t in w), \
     ("the ship's name types itself out (it's also at the top of the page)", w)
 assert app.fx.label_k(1, 0.1) == FX.LINK_DARK and app.fx.label_k(1, 0.9) == FX.LINK_DARK, "the buttons start dark"
 assert app._light_level(True) < (LOW + USUAL) / 2, "and so do the lights"
@@ -215,19 +224,19 @@ assert not app.popup_showing
 for role, title in (("GUNNER", "DATA LINK · GUNNER"), ("UNSPECIFIED", "DATA LINK"), (None, "DATA LINK")):
     fresh(None, "ON_FOOT")
     seat(role=role)
-    step(0.04)
+    settle()
     assert app.popup[1][0] == title, (role, app.popup)
 # any button ends it, and still sends its key
 fresh(None, "EVA")
 seat()
-step(0.1)
+settle()
 press()
 assert app.fx.link is None and len(sent) == 1, ("a press ends it, and still works", sent)
 # alerts still show over it
 fresh(None, "ON_FOOT")
 seat()
 app.hit_until = app.t + 2.0
-step(0.1)
+settle()
 assert app.fx.link is not None and app._alert_color() is not None, "HIT shows over the data link"
 print("sitting down: DATA LINK and your seat over the ship's name, which types out; the buttons come in from the top "
       "and the lights come up; any button ends it; HIT still shows")
@@ -238,32 +247,32 @@ tel.live = False
 step(0.2)
 tel.live = True
 seat()
-step(0.2)
+step(0.5)
 assert app.fx.link is None, "the game had stopped saying, so it doesn't know you've only just sat down"
 fresh(None, None)
 seat()
-step(0.2)
+step(0.5)
 assert app.fx.link is None, "nor before it's said what you are"
 fresh()
 seat("ESCAPE POD")
-step(0.04)
+settle()
 assert app.fx.link == ("up", app.fx.link[1]) and app.popup[1][1] == "ESCAPE POD", "but another ship is"
 fresh(None, "ON_FOOT")
 app.cfg["effects"]["link"] = False
 seat()
-step(0.2)
+step(0.5)
 assert app.fx.link is None and app.popup is None, "switched off in Settings"
 fresh(None, "ON_FOOT")
 app.goto("MENU", remember=False)
 seat()
-step(0.2)
+step(0.5)
 assert app.fx.link is None and app.popup is None, "only on your panel"
 print("not when the game has only just started saying, not on other pages, and not when it's off")
 
 # ---- getting up: the buttons and lights flicker as the link drops
 fresh()
 seat(None, "ON_FOOT")
-step(0.02)
+settle()
 assert app.fx.link is not None and app.fx.link[0] == "down" and any("dropped" in line for line in said.lines)
 ks, lights = set(), set()
 for _ in range(20):
@@ -275,23 +284,23 @@ step(0.1)
 assert app.fx.link is None and app._light_level(True) == USUAL and not app.popup_showing
 fresh(None, "ON_FOOT")
 seat()
-step(0.3)
+step(0.5)
 seat(None, "EVA")
-step(0.02)
+settle()
 assert app.fx.link[0] == "down" and app.popup is None, "the DATA LINK popup goes with it"
 fresh()
 seat(None, None)
-step(0.2)
+step(0.5)
 assert app.fx.link is None, "the game stopping saying isn't getting up"
 # EJECT: SIGNAL LOST instead
 fresh()
 app.eject_sent()
 step(0.1)
 seat(None, "EVA")
-step(0.1)
+settle()
 assert app.t < app.signal_lost_until and app.fx.link is None, "ejecting is SIGNAL LOST, not the link dropping"
 seat("ESCAPE POD")
-step(0.1)
+settle()
 assert app.fx.link is None and app.popup is None, "nor the escape pod's link, during SIGNAL LOST"
 print("getting up: the buttons and lights flicker as the link drops; never after EJECT")
 
@@ -337,11 +346,13 @@ for how in ("another ship", "sitting down", "off", "other page"):
     if how == "another ship":
         seat("ANVIL ARROW")
         tel.power = {"PWR": False}
+        step(0.5)
     elif how == "sitting down":
         tel.power = {}
         seat()
         step(0.1)
         tel.power = {"PWR": False}
+        step(0.5)
     elif how == "off":
         app.cfg["effects"]["ship_power"] = False
         tel.power["PWR"] = False
@@ -406,7 +417,7 @@ assert app.fx.dead is None and len(sent) == 1, "a press brings the picture back,
 fresh(None, "ON_FOOT")
 app.fx.event("ACTOR_DEAD")
 seat()
-step(0.1)
+settle()
 assert app.fx.dead is None and app.fx.link is not None, "you're seated in a ship, so you're not dead"
 fresh()
 app.fx.event("ACTOR_DEAD")
@@ -466,7 +477,7 @@ def play(secs):
 
 
 pv.show("seat")
-play(1.5)
+play(2.0)
 assert pv.app.fx.link is not None and pv.app.fx.link[0] == "up" and pv.app.popup[0] == "link"
 play(3.3)
 assert pv.app.fx.link is not None and pv.app.fx.link[0] == "down"

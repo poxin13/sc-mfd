@@ -10,7 +10,7 @@ import re
 import time
 from pathlib import Path
 
-from . import keys, layout, styles
+from . import keys, layout, situation, styles
 from .config import DATA, DEFAULTS, load_config, save_config
 from .pages import ShipPage
 
@@ -19,6 +19,7 @@ FORMAT = 1
 POSITIONS = ("1", "2", "3")        # the switch
 FIRST = "ship"                    # the panel you started with
 MAX_PANELS, MAX_ON_POSITION, MAX_PANEL_NAME = 30, 10, 12
+MAX_SHIP_RULES = 8                 # particular ships on each position, for the panels that change by themselves
 KEPT_DELETED = re.compile(r"deleted ([a-z0-9-]{1,24}) (\d{4}-\d\d-\d\d) (\d\d)-(\d\d)-(\d\d)(?: \d{1,3})?\.json")
 RESERVED = {"con", "prn", "aux", "nul", *(f"{n}{i}" for n in ("com", "lpt") for i in range(10))}   # Windows won't allow these
 KEEP_OLDER = 20        # saved versions to keep of each panel
@@ -541,6 +542,8 @@ class Store:
     """Your files, all inside my-setup:
     panels/<id>.json    your library, with one file for each saved panel ("ship" is the first)
     switch.json         the panels on each switch position. Both the editor and the MFD app change this.
+    auto.json           for each switch position, the panel it shows by itself in each situation (the editor
+                        changes this, and the MFD app only reads it)
     drafts/<id>.json    changes you haven't saved yet
     original/ship.json  the panel you started with, which is never changed
     older/              each panel's last 20 saved versions, deleted panels, and any file that couldn't be read
@@ -551,6 +554,7 @@ class Store:
         self.panels, self.drafts, self.older = (self.folder / name for name in ("panels", "drafts", "older"))
         self.original_path = self.folder / "original" / "ship.json"
         self.switch_path = self.folder / "switch.json"
+        self.auto_path = self.folder / "auto.json"
         self.sets_path = self.folder / "colors.json"
         self.path = self.file(FIRST)
 
@@ -767,6 +771,54 @@ class Store:
                 raise PanelError("That panel isn't in your library any more", "switch")
         positions = {position: list(positions[position]) for position in POSITIONS}
         _write(self.switch_path, {"format": FORMAT, "positions": positions})
+        return positions
+
+    # ---- the panels that change by themselves
+    @staticmethod
+    def tidy_auto(data, ids):
+        """{"1": {situation key: panel id, ...}, ...}. Anything that isn't right is left out."""
+        positions = data.get("positions") if isinstance(data, dict) else None
+        positions = positions if isinstance(positions, dict) else {}
+        out = {}
+        for position in POSITIONS:
+            rules = positions.get(position)
+            rules = rules if isinstance(rules, dict) else {}
+            kept = {}
+            for key, pid in rules.items():
+                key = situation.clean_key(key)
+                if key is not None and key not in kept and isinstance(pid, str) and pid in ids and \
+                        (not key.startswith("ship:") or sum(k.startswith("ship:") for k in kept) < MAX_SHIP_RULES):
+                    kept[key] = pid
+            out[position] = kept
+        return out
+
+    def auto(self, ids):
+        """Which panel each position shows by itself. A missing or unreadable file means none do."""
+        try:
+            data = json.loads(_retry(lambda: self.auto_path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            data = None
+        except ValueError as e:
+            data = None
+            log.warning("auto.json couldn't be read (%s).%s", e, self._keep_unreadable(self.auto_path))
+        return self.tidy_auto(data, ids)
+
+    def save_auto(self, positions, ids):
+        """Save which panel each position shows by itself. Anything that isn't right is refused."""
+        if not isinstance(positions, dict) or set(positions) != set(POSITIONS):
+            raise PanelError("The switch has positions 1, 2 and 3", "auto")
+        for rules in positions.values():
+            if not isinstance(rules, dict):
+                raise PanelError("That isn't right", "auto")
+            for key, pid in rules.items():
+                if situation.clean_key(key) != key:
+                    raise PanelError("That isn't a situation", "auto")
+                if pid not in ids:
+                    raise PanelError("That panel isn't in your library any more", "auto")
+            if sum(key.startswith("ship:") for key in rules) > MAX_SHIP_RULES:
+                raise PanelError(f"A position can have {MAX_SHIP_RULES} ships at most", "auto")
+        positions = {position: dict(positions[position]) for position in POSITIONS}
+        _write(self.auto_path, {"format": FORMAT, "positions": positions})
         return positions
 
     # ---- color sets and the original
