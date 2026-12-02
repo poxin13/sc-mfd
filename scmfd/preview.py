@@ -312,6 +312,7 @@ class Preview:
         page.on_leave()                        # clears prompts, menus and held buttons
         page.switched_on, page.note = {}, ("", "fg", -1.0)
         app.popup, app.hit_until, app.misl_ignored, app.misl_preview_until = None, -1.0, False, -1.0
+        app.signal_lost_until, app._eject_watch = -1.0, None    # an eject never carries into another situation
         app.osb_flash = app.inner_flash = (0, -1.0)
         page.fg_ok, page._next_fg = True, -1.0
         self.keys.events.clear()
@@ -382,16 +383,22 @@ class Preview:
 
     def _steps_eject(self):
         key = self._find("always")
-        return [(1.0, "Ready", None),
+        return [(1.0, "Ready", self._sit_down),
                 (2.2, "One press: a big warning, and it waits", lambda: self.tap(key)),
                 (2.0, "No second press, so nothing is sent", None),
                 (0.8, "One press...", lambda: self.tap(key)),
                 (1.2, "...and a second sends it", lambda: self.tap(key)),
-                (3.2, "The game says you've left the ship: SIGNAL LOST, unless it's off in Settings", self._leave_ship)]
+                (app_mod.SIGNAL_LOST_S + 0.7, "The game says you've left the ship: SIGNAL LOST, unless it's off in Settings",
+                 self._leave_ship)]
 
     def _leave_ship(self):
         """What the game reports once you've ejected: out of your seat, in EVA."""
         self.ship.ship, self.ship.locomotion, self.ship.on_foot = None, "EVA", True
+
+    def _sit_down(self):
+        """Back in your seat, so the next time round ejects again."""
+        self.ship.reset()
+        self.app.signal_lost_until, self.app._eject_watch = -1.0, None
 
     def _steps_turrets(self):
         key = self._find("menu")

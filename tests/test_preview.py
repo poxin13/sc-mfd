@@ -224,6 +224,28 @@ tap("i16")
 assert not app.misl_alert, "MISL CLR works"
 print("trying buttons: lists exactly what would be sent, only for your own presses")
 
+# ---- EJECT: SIGNAL LOST every time round, for as long as on the MFD, and never carried into another situation
+pv.set_panel(panel)
+assert pv.show("eject")
+loop, starts, shown, was = sum(s[0] for s in pv.steps), 0, 0.0, False
+for _ in range(round(2 * loop / 0.25)):
+    play(0.25)
+    now = app.t < app.signal_lost_until
+    starts, shown, was = starts + (now and not was), shown + 0.25 * now, now
+assert starts == 2 and abs(shown - 2 * A.SIGNAL_LOST_S) <= 0.6, ("SIGNAL LOST every time round", starts, shown)
+for until, what in ((sum(s[0] for s in pv.steps[:4]) + 0.3, "sent, the game hasn't said yet"),
+                    (sum(s[0] for s in pv.steps[:5]) + 0.5, "SIGNAL LOST")):
+    for other in ("flying", "on_foot"):
+        pv.show("eject")
+        play(until)
+        assert app._eject_watch is not None if what.startswith("sent") else app.t < app.signal_lost_until, what
+        pv.show(other)
+        play(0.1)
+        assert app.signal_lost_until < app.t and app._eject_watch is None, ("another situation ends it", what, other)
+        play(A.EJECT_WATCH_S)
+        assert app.signal_lost_until < app.t, ("and being on foot there isn't an eject", what, other)
+print("EJECT shows SIGNAL LOST every time round, as long as the MFD does, and never in another situation")
+
 # ---- buttons that aren't finished yet
 pv.set_panel(P.starter())
 assert not pv.can_show("second_press") and not pv.can_show("turrets") and not pv.can_show("eject") and pv.can_show("gear")

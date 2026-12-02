@@ -63,8 +63,10 @@ FLASH_CHOICES = (25, 50, 75, 100)     # how bright the button lights flash durin
 FADE_STEPS_HZ = 20                    # the missile fade changes the lights at most this often (each is a USB command)
 REFUEL_NEWS_S = 60                    # REFUEL COMPLETE only for one this recent, not old ones already in Game.log
 FLASH_PREVIEW_S = (1.5, 2.5)          # choosing a brightness shows it: HIT's blink, then the missile fade
-SIGNAL_LOST_S = 2.5                   # after an eject: SIGNAL LOST, this long (any button ends it sooner)
-EJECT_WATCH_S = 6.0                   # after EJECT is sent: how long the game has to say you've left the ship
+SIGNAL_LOST_S = 5.0                  # after an eject: SIGNAL LOST, this long (any button ends it sooner)
+EJECT_WATCH_S = 3.0                   # after EJECT is sent: how long the game has to say you've left the ship
+#                                       (in game it said so within 0.7 s; any longer and getting up out of a seat
+#                                       that can't eject could be taken for an eject)
 SETTINGS_EVERY_S, SETTINGS_RESEND_S = 0.5, 5.0     # the editor's Settings tab: how often to check, and to tell it anyway
 # Alert frames around the edge of every page
 # frame, from the screen edge inward: (offset, thickness, brightness) at 768 px. A solid band, then
