@@ -185,18 +185,28 @@ def edge_point(bid, S, lay):
     return inner_edge_point(int(bid[1:]), S, lay) if isinstance(bid, str) else osb_edge_point(bid, S, lay)
 
 
+def _along(point):
+    """(where along its side, where across it) for an edge point: y and x on the left and right, x and y on the top and
+    bottom rows."""
+    x, y, side = point
+    return (y, x) if side in "LR" else (x, y)
+
+
 def members(page, S, lay):
-    """Each group on the left or right side: (side, x at the edge, [(y, button), ...] from top to bottom)."""
+    """Each group: (side, where its edge is, [(where along the side, button), ...] in order). Where along the side is
+    y for the left and right sides, and x for the top and bottom rows."""
     for first, last in page.groups:
-        (x, y0, side), (_, y1, other) = edge_point(first, S, lay), edge_point(last, S, lay)
-        if side != other or side not in "LR":
+        a, b = edge_point(first, S, lay), edge_point(last, S, lay)
+        if a[2] != b[2]:
             continue
-        low, high = min(y0, y1) - 1, max(y0, y1) + 1
-        rows = sorted((edge_point(b, S, lay)[1], str(b), b) for b in page.binds
-                      if edge_point(b, S, lay)[2] == side and low <= edge_point(b, S, lay)[1] <= high)
-        rows = [(y, b) for y, _, b in rows]
+        side = a[2]
+        (a0, c), (a1, _) = _along(a), _along(b)
+        low, high = min(a0, a1) - 1, max(a0, a1) + 1
+        rows = sorted((_along(edge_point(n, S, lay))[0], str(n), n) for n in page.binds
+                      if edge_point(n, S, lay)[2] == side and low <= _along(edge_point(n, S, lay))[0] <= high)
+        rows = [(at, n) for at, _, n in rows]
         if rows:
-            yield side, x, rows
+            yield side, c, rows
 
 
 def is_slider(page, rows):
@@ -205,11 +215,11 @@ def is_slider(page, rows):
 
 
 def slider_parts(page, S, lay):
-    """Button -> "end" or "middle" for every button in a slider."""
+    """Button -> "end" or "middle" for every button in a slider (only on the left and right sides)."""
     out = {}
     if page.app.style["groups"] == "slider":
-        for _, _, rows in members(page, S, lay):
-            if is_slider(page, rows):
+        for side, _, rows in members(page, S, lay):
+            if side in "LR" and is_slider(page, rows):
                 out.update({b: "middle" for _, b in rows[1:-1]})
                 out.update({rows[0][1]: "end", rows[-1][1]: "end"})
     return out
@@ -223,15 +233,21 @@ def draw_groups(page, surf, style):
     osb = page.app.cfg["osb"]
     inset, size, dim = osb["inset"] * S / 768, osb["font_size"], p.color("dim")
     groups = list(members(page, S, lay))
-    widest = {}        # side -> its widest label in a group, so everything on a side lines up
+    widest = {}        # side -> how far its labels in a group reach in from the edge, so everything on a side lines up
     for side, _, rows in groups:
         for _, b in rows:
             label = page.binds[b][0]
-            w = p.px(24) if label in ("+", "-") else p.measure(label, size)[0]
+            if side in "LR":
+                w = p.px(24) if label in ("+", "-") else p.measure(label, size)[0]
+            else:
+                w = p.measure(label, size)[1]
             widest[side] = max(widest.get(side, p.px(24)), w)
     cuts = {}
     half = abs(edge_point("i1", S, lay)[1] - edge_point(1, S, lay)[1]) / 2
     for side, x, rows in groups:
+        if side in "TB":
+            _draw_row_group(page, surf, style, side, x, rows, inset, size, widest[side], dim, S, lay, cuts)
+            continue
         d, top, bottom = INWARD[side][0], rows[0][0], rows[-1][0]
         column = widest[side]
         if style == "brackets":
@@ -274,6 +290,9 @@ def draw_groups(page, surf, style):
             else:
                 page.draw_edge_line(surf, rows[0][0], rows[-1][0], x, side)
     for (side, x), ys in cuts.items():
+        if side in "TB":
+            _row_cuts(page, surf, side, x, ys, inset, widest[side])
+            continue
         d = INWARD[side][0]
         last = -99
         for y in sorted(ys):
@@ -281,3 +300,67 @@ def draw_groups(page, surf, style):
                 a, b = x + d * p.px(6), x + d * (inset + widest[side] + p.px(6))
                 p.dotted(surf, (min(a, b), y), (max(a, b), y))
             last = y
+
+
+def _draw_row_group(page, surf, style, side, y, rows, inset, size, reach, dim, S, lay, cuts):
+    """One group on the top or bottom row, where labels sit side by side: y is the edge, and rows are (x, button)."""
+    p = page.p
+    d = INWARD[side][1]
+
+    def width(b):
+        label = page.binds[b][0] if b in page.binds else "MENU"
+        return p.px(24) if label in ("+", "-") else p.measure(label, size)[0]
+
+    first, last = rows[0][0], rows[-1][0]
+    left, right = first - width(rows[0][1]) / 2, last + width(rows[-1][1]) / 2
+    if style == "brackets":
+        by, cap = y + d * (inset + reach + p.px(14)), d * p.px(7)
+        a, b = left - p.px(6), right + p.px(6)
+        pygame.draw.lines(surf, _shade(dim, 0.7), False, [(a, by - cap), (a, by), (b, by), (b, by - cap)], p.px(1))
+    elif style == "panels":
+        r = pygame.Rect(round(left - p.px(12)), 0, round(right - left + p.px(24)), round(inset + reach + p.px(14)) + 8)
+        if d > 0:
+            r.top = -8
+        else:
+            r.bottom = S + 8
+        p.tile(surf, r, _shade(dim, 0.2), cut=8)
+    elif style == "links":
+        cy = y + d * (inset + p.measure("H", size)[1] / 2)
+        for (xa, a), (xb, b) in zip(rows, rows[1:]):
+            start, stop = xa + width(a) / 2 + p.px(8), xb - width(b) / 2 - p.px(8)
+            if stop - start > p.px(10):
+                pygame.draw.line(surf, _shade(dim, 0.9), (start, cy), (stop, cy), p.px(2))
+    elif style == "rocker":
+        near, far = p.px(19), round(inset + reach + p.px(11))
+        r = pygame.Rect(round(left - p.px(10)), 0, round(right - left + p.px(20)), far - near)
+        if d > 0:
+            r.top = round(y) + near
+        else:
+            r.bottom = round(y) - near
+        p.tile(surf, r, _shade(dim, 0.85), w=1, cut=8)
+    elif style == "dividers":
+        # labels on a row are wide, so a divider goes in the middle of the space between two labels, if there is one
+        others = [(edge_point(b, S, lay)[0], str(b), b) for b in page.binds if edge_point(b, S, lay)[2] == side]
+        if side == "B":
+            others.append((edge_point(18, S, lay)[0], "18", 18))          # MENU is always there
+        others.sort()
+        here = cuts.setdefault((side, y), set())
+        after = [(x, b) for x, _, b in others if x > last + 1][:1]
+        before = [(x, b) for x, _, b in others if x < first - 1][-1:]
+        gaps = [(right, x - width(b) / 2) for x, b in after] + [(x + width(b) / 2, left) for x, b in before]
+        here.update(round((a + b) / 2) for a, b in gaps if b - a > p.px(6))
+    else:                  # the slider only fits up and down the sides, so a line at the edge
+        page.draw_edge_line(surf, first, last, y, side)
+
+
+def _row_cuts(page, surf, side, y, xs, inset, reach):
+    """Dividers on the top or bottom row: dotted lines in from the edge, between groups and other buttons."""
+    p = page.p
+    d, dot = INWARD[side][1], p.px(3)
+    a, b = y + d * p.px(6), y + d * (inset + reach + p.px(6))
+    last = -99
+    for x in sorted(xs):
+        if x - last > 4:
+            for at in range(round(min(a, b)), round(max(a, b)) - dot + 1, p.px(9)):
+                pygame.draw.rect(surf, p.color("dim"), (round(x) - dot // 2, at, dot, dot))
+        last = x

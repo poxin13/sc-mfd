@@ -101,11 +101,21 @@ assert P.check(same["panel-2"], same) == []
 print("buttons that open a panel: checked, and you're told about buttons Star Citizen reads itself")
 
 # ---- groups
-for groups in ([["1"]], [["1", "1"]], [["1", "11"]], [["6", "7"]], [["16", "17"]], [["1", "18"]], [["1", "i16"]], ["12"],
-               [[1, 2]], [["1", "2"], ["2", "3"]], [["1", "3"], ["i1", "2"]], [["1", "2"]] * 2, [["i1", "01"]], [["1", "2"]] * 11):
+for groups in ([["1"]], [["1", "1"]], [["1", "11"]], [["1", "6"]], [["5", "20"]], [["10", "11"]], [["1", "18"]], [["1", "i16"]],
+               [["17", "19"]], [["16", "20"]], [["19", "20"]], [["i13", "19"]], ["12"], [[1, 2]], [["1", "2"], ["2", "3"]],
+               [["1", "3"], ["i1", "2"]], [["6", "8"], ["i6", "9"]], [["1", "2"]] * 2, [["i1", "01"]], [["1", "2"]] * 11):
     refused(lambda d: d.update(groups=groups), "groups")
 assert P.clean(dict(BASE, groups=[["2", "1"], ["i2", "3"], ["12", "i9"]]))["groups"] == [["1", "2"], ["i2", "3"], ["i9", "12"]]
-print("groups: one side only, no overlaps, always top to bottom")
+assert P.clean(dict(BASE, groups=[["7", "6"], ["10", "i7"], ["16", "i13"]]))["groups"] == [["6", "7"], ["i7", "10"], ["16", "i13"]]
+assert P.clean(dict(BASE, groups=[["6", "10"], ["11", "15"], ["1", "5"], ["16", "17"]]))["groups"] == \
+    [["6", "10"], ["11", "15"], ["1", "5"], ["16", "17"]], "a whole row or side"
+for menu in ([["17", "19"]], [["i14", "i15"]], [["19", "20"]], [["i15", "17"]]):      # across MENU or MISL CLR
+    try:
+        P.clean(dict(BASE, groups=menu))
+        raise AssertionError(menu)
+    except P.PanelError as e:
+        assert "MENU or MISL CLR" in str(e), (menu, e)
+print("groups: on any side, one side each, no overlaps, never MENU or MISL CLR, always in order along the side")
 
 # ---- presets
 assert len({p["id"] for p in P.PRESETS}) == len(P.PRESETS) == 26

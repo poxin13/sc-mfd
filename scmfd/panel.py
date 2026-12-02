@@ -188,6 +188,10 @@ def _side(bid):
     return "LTRB"[(bid - 1) // 5], (bid - 1) % 5
 
 
+# MENU and MISL CLR are always on the bottom row, and are never in a group
+FIXED_SPOTS = (_side(18), _side("i16"))
+
+
 def _around(key):
     side, k = _side(ShipPage.button_id(key))
     return "LTRB".index(side), k
@@ -222,12 +226,14 @@ def clean(data):
         if None in ids or [button_key(b) for b in ids] != pair:
             raise PanelError("A group uses a button that can't be used", "groups")
         (s0, k0), (s1, k1) = _side(ids[0]), _side(ids[1])
-        if s0 != s1 or s0 not in "LR":
-            raise PanelError("A group must be on the left side or the right side", "groups")
+        if s0 != s1:
+            raise PanelError("A group's first and last buttons must be on the same side", "groups")
         if k0 == k1:
             raise PanelError("A group needs two different buttons", "groups")
         pair = pair if k0 < k1 else pair[::-1]
         low, high = min(k0, k1), max(k0, k1)
+        if any(s == s0 and low <= k <= high for s, k in FIXED_SPOTS):
+            raise PanelError("A group can't include MENU or MISL CLR", "groups")
         if any(s == s0 and low <= b and a <= high for s, a, b in taken):
             raise PanelError("Two groups can't share a button", "groups")
         taken.append((s0, low, high))

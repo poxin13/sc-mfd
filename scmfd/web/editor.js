@@ -1679,14 +1679,17 @@ function widgetsPane() {
 
 // ---- groups
 function groupsPane() {
-  const order = (side) => Object.entries(info.places).filter(([, p]) => p[2] === side).sort((a, b) => a[1][1] - b[1][1]).map(([k]) => k);
-  const sides = { L: order("L"), R: order("R") };
+  const across = (side) => (side === "L" || side === "R" ? 1 : 0);      // along a side: y, or x on the top and bottom rows
+  const order = (side) => Object.entries(info.places).filter(([, p]) => p[2] === side)
+    .sort((a, b) => a[1][across(side)] - b[1][across(side)]).map(([k]) => k);
+  const sides = { L: order("L"), R: order("R"), T: order("T"), B: order("B") };
   const sideOf = (key) => info.places[key][2];
   const span = ([a, b]) => {
     const list = sides[sideOf(a)];
     return list.slice(Math.min(list.indexOf(a), list.indexOf(b)), Math.max(list.indexOf(a), list.indexOf(b)) + 1);
   };
-  const taken = (except = -1) => new Set(panel.groups.flatMap((g, i) => (i === except ? [] : span(g))));
+  // MENU and MISL CLR are never in a group
+  const taken = (except = -1) => new Set([...Object.keys(FIXED), ...panel.groups.flatMap((g, i) => (i === except ? [] : span(g)))]);
   const rows = (side) => panel.groups.map((g, i) => [g, i]).filter(([g]) => sideOf(g[0]) === side)
     .sort((a, b) => sides[side].indexOf(a[0][0]) - sides[side].indexOf(b[0][0]))
     .map(([g, i]) => {
@@ -1717,8 +1720,8 @@ function groupsPane() {
     return el("div", {}, node);
   };
   return [el("div", { className: "head" }, el("h2", {}, "Groups")), problemLine(),
-    el("p", { className: "hint" }, "Groups show which buttons belong together, on the left and right sides. You can choose how they look in Style."),
-    ...["L", "R"].map((side) => el("section", { className: "field" }, el("span", { className: "name" }, SIDES[side]), ...rows(side), add(side)))];
+    el("p", { className: "hint" }, "Groups show which buttons belong together, on any side. You can choose how they look in Style."),
+    ...["L", "R", "T", "B"].map((side) => el("section", { className: "field" }, el("span", { className: "name" }, SIDES[side]), ...rows(side), add(side)))];
 }
 
 // ---- the MFD app's settings

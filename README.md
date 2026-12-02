@@ -242,6 +242,7 @@ tests/          run each with python
   test_start.py     starts the whole app, and uses Show on MFD with the real editor
   test_startup_task.py    Start with Windows, with a stand-in for Task Scheduler
   test_settings.py  the MFD app's side of the Settings tab, and its setup checks
+  test_groups.py    groups on any side, in every style
   test_update.py    a newer editor replacing an older one
   check_my_panel.py    compares a panel that's been through the editor with an earlier record, then again with a
                        library, after showing other panels

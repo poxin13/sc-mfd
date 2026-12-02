@@ -671,7 +671,7 @@ class ShipPage(Page):
         except layout.LayoutError as e:
             log.error("SHIP page: the widgets can't be used, so it has the usual ones: %s", e)
             self.widgets = layout.default()
-        self.groups = []       # (first, last) buttons of each bracket on the left or right side
+        self.groups = []       # (first, last) buttons of each group, on any side
         for pair in self.app.cfg.get("ship_page", {}).get("groups", []):
             ids = [self.button_id(x) for x in pair] if isinstance(pair, list) else []
             if len(ids) == 2 and None not in ids:
@@ -970,27 +970,33 @@ class ShipPage(Page):
     GROUP_LEVEL = 0.7    # brightness of the group lines, compared with the dim color
 
     def _draw_groups(self, s):
-        """Join the marks of side buttons that belong together with a thin line near the screen edge.
-        Label widths don't matter there, so the lines always line up and match on both sides.
+        """Join the marks of buttons that belong together with a thin line near the screen edge, on any side.
+        Label sizes don't matter there, so the lines always line up and match on every side.
         styles.py draws the other group styles."""
         if self.app.style["groups"] != "edge_line":
             styles.draw_groups(self, s, self.app.style["groups"])
             return
         S, lay = s.get_width(), self.app.osb_layout()
         for pair in self.groups:
-            (x, y0, side), (_, y1, other) = (
+            (x0, y0, side), (x1, y1, other) = (
                 inner_edge_point(int(b[1:]), S, lay) if isinstance(b, str) else osb_edge_point(b, S, lay)
                 for b in pair)
             if side == other and side in "LR":
-                self.draw_edge_line(s, y0, y1, x, side)
+                self.draw_edge_line(s, y0, y1, x0, side)
+            elif side == other:
+                self.draw_edge_line(s, x0, x1, y0, side)
 
-    def draw_edge_line(self, s, y0, y1, x, side):
+    def draw_edge_line(self, s, a0, a1, c, side):
+        """A line from a0 to a1 along a side, near the edge at c (x for the left and right, y for the top and bottom)."""
         p = self.p
-        color = tuple(int(c * self.GROUP_LEVEL) for c in p.color("dim"))
+        color = tuple(int(v * self.GROUP_LEVEL) for v in p.color("dim"))
         w, end = p.px(1), p.px(EDGE_LINE_PX)
-        top, bottom = round(min(y0, y1)), round(max(y0, y1))
-        left = round(x) + end - w if side == "L" else round(x) - end
-        pygame.draw.rect(s, color, (left, top - 1, w, bottom - top + 2))
+        low, high = round(min(a0, a1)), round(max(a0, a1))
+        near = round(c) + end - w if side in "LT" else round(c) - end
+        if side in "LR":
+            pygame.draw.rect(s, color, (near, low - 1, w, high - low + 2))
+        else:
+            pygame.draw.rect(s, color, (low - 1, near, high - low + 2, w))
 
     # The middle of the page is made of widgets (layout.py and widgets.py). A joystick in front of the MFD can
     # hide the bottom area, so by default it only has things you lean over to check (hangar, server).
