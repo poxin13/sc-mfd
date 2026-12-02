@@ -89,6 +89,11 @@ second and a half. Most widgets can be small, normal or large.
 - **Prompts, menus and popups keep their own space**, and nothing wide can go where MISL CLR appears.
 - **Warnings are never hidden without saying so.** If they don't all fit, the most important stay, and it says how many
   more there are, such as `+3 MORE`. HIT and missile borders appear on every panel, with or without this widget.
+- **In a gunner's seat**, such as a MOLE's mining turret, flying is the pilot's job, so the Warnings widget leaves
+  out the flight assists, `DECOUPLED`, THR's warning light and `THR OFF`. The game says which kind of seat it is.
+  Pilot, copilot and crew seats, and seats it doesn't give a role for, are unchanged. The Caution lights, Power and
+  Flight modes widgets always show everything. `scmfd.log` has a `crew role` line each time you sit in a different
+  kind of seat.
 - **Ship widgets only show while you're in a ship.** The game doesn't send usable altitude or quantum fuel, so there are
   no widgets for those.
 - **Shade the part my joystick hides** helps you decide what to put there. It only shows in the editor.
@@ -203,6 +208,7 @@ tests/          run each with python
   test_panels.py    changing panels on the MFD: nothing carries over, SYM, MENU, and buttons that open a panel
   test_editor_panels.py    the editor with several panels, and changes made on the MFD at the same time
   test_widgets.py   widgets never draw outside their own space, and the stopwatch never sends anything
+  test_crew.py      no pilot warnings in a gunner's seat
   test_mirror.py    Show on MFD, saved panels, the tray menu, and running one app at a time
   test_start.py     starts the whole app, and uses Show on MFD with the real editor
   test_switch.py    switching, with stand-ins for both apps (takes about 2 minutes)

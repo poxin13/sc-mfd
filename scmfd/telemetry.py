@@ -49,6 +49,7 @@ class ShipData:
         self.ifcs = {}                 # label -> bool (active)
         self.on_foot = None
         self.locomotion = None         # ON_FOOT / EVA / SEATED / UNSPECIFIED, None = not sent
+        self.crew_role = None          # PILOT / GUNNER / CREW / UNSPECIFIED, None = not sent
         self.health = self.oxygen = None   # 0-1
         self.breathable = None         # outside air is breathable
         self.ext_temp = None           # outside temperature, deg C
@@ -61,6 +62,11 @@ class ShipData:
             return False
         v = self.gear if key == "gear" else self.vtol if key == "vtol" else None
         return v in ("DEPLOYING", "RETRACTING")
+
+    @property
+    def gunner(self):
+        """In a gunner's seat, such as a turret: flying the ship is the pilot's job. (Copilot seats aren't counted.)"""
+        return self.crew_role == "GUNNER"
 
     def state_of(self, key):
         """On/off state for SHIP page buttons ('lights', 'vtol', ...), None if unknown."""
@@ -141,6 +147,7 @@ class LiveTelemetry(ShipData):
         # the game has reported a change in this ship.
         self._vtol_ship, self._vtol_first, self._vtol_seen_change = None, None, False
         self._logged = None          # flight state last written to the log
+        self._role_logged = None     # ... and crew role
         self._nav_left = 0.0         # seconds left to count as being in NAV mode
         self._jump_left = 0.0        # ... and in a jump
         self.update(0.0)
@@ -159,6 +166,11 @@ class LiveTelemetry(ShipData):
         if act is not None and act.HasField("state"):
             fresh.locomotion = enum_name(act.state, "locomotion")
             fresh.on_foot = fresh.locomotion in ("ON_FOOT", "EVA")
+            if "crew_role" in act.state.DESCRIPTOR.fields_by_name:      # (older versions of the game may not send it)
+                fresh.crew_role = enum_name(act.state, "crew_role")
+            if fresh.crew_role != self._role_logged and fresh.locomotion == "SEATED":
+                self._role_logged = fresh.crew_role
+                log.info("crew role: %s", fresh.crew_role)         # so the log says which seats count as gunners
         # Ship data only counts while you're in a seat. On foot, in EVA or dead, a leftover
         # or nearby vehicle frame must not show up as "your" ship.
         seated = fresh.locomotion in (None, "SEATED")

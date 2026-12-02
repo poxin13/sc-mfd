@@ -90,9 +90,9 @@ def draw_warnings(spot):
             off.append("SHLD")
     if tel.nav and "SHLD" in off:
         off.remove("SHLD")           # the game turns the shields off in NAV mode, so nothing's wrong
-    if tel.quantum:
+    if tel.quantum or tel.gunner:
         # You don't use thrusters in a jump, and the game can report them as faulty until you arrive.
-        # A real problem shows up again then.
+        # A real problem shows up again then. In a gunner's seat, they're the pilot's job.
         lit = [x for x in lit if x[0] != "THR"]
         off = [k for k in off if k != "THR"]
     cautions = [lit[i:i + 5] for i in range(0, len(lit), 5)]
@@ -104,7 +104,7 @@ def draw_warnings(spot):
     assists = assist_warnings(spot)
     # decoupled is a normal way to fly, not a fault: a green status that doesn't
     # stop the page saying SYSTEMS NORMAL
-    status = [("DECOUPLED", "status")] if tel.power.get("THR") and tel.ifcs.get("CPLD") is False else []
+    status = [("DECOUPLED", "status")] if tel.power.get("THR") and tel.ifcs.get("CPLD") is False and not tel.gunner else []
     if not lit and not off and not assists:
         p.text(s, "SYSTEMS NORMAL", (spot.x, at(0.37)), size=24, color="dim")
         if status:
@@ -147,10 +147,10 @@ def draw_rows(spot, cautions, faults, others, keep=0):
 
 
 def assist_warnings(spot):
-    """Flight assists that differ from your usual settings (amber). Only once the thrusters are on, and
-    not in quantum travel, when the game changes them itself."""
+    """Flight assists that differ from your usual settings (amber). Only once the thrusters are on, not in
+    quantum travel, when the game changes them itself, and not in a gunner's seat, where they're the pilot's."""
     tel = spot.tel
-    if not tel.power.get("THR") or not tel.ifcs or tel.quantum:
+    if not tel.power.get("THR") or not tel.ifcs or tel.quantum or tel.gunner:
         return []
     out = []
     usual = spot.item.get("assists") or spot.page.app.cfg.get("ship_page", {}).get("assist_defaults", {})
