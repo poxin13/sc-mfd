@@ -20,7 +20,7 @@ import pygame  # noqa: E402
 
 import scmfd.app as A  # noqa: E402
 import scmfd.editor as E  # noqa: E402
-from scmfd import config, keys, mirror as M, pages, panel as P, trial  # noqa: E402
+from scmfd import config, keys, mirror as M, pages, panel as P  # noqa: E402
 from scmfd.power import PowerRules  # noqa: E402
 
 
@@ -634,27 +634,23 @@ assert "Open the panel editor" in texts and "Start with Windows" in texts and no
 app.on_tray("editor")
 assert started[-1][0][1:] == ["-m", "scmfd.editor"] and started[-1][1]["cwd"] == str(APP)
 app.on_tray("go-back")
-assert len(started) == 1, "there's nothing to go back to"
-touched = []
-A.startup.is_on = A.startup.turn_on = A.startup.turn_off = lambda: touched.append(1) or False
-app.original = pathlib.Path("somewhere")
-items = {i.text: i for i in app.tray_menu()}
-assert not items["Start with Windows (still your original MFD app)"].enabled and "Start with Windows" not in items
-app.on_tray("startup")
-time.sleep(0.5)                      # it would happen in the background
-app._toggle_startup()
+assert len(started) == 1 and not any("original" in t.lower() or "go back" in t.lower() for t in texts), "no going back"
+on, changed = [False], []
+A.startup.is_on = lambda: on[0]
+A.startup.turn_on = lambda: changed.append("on") or on.__setitem__(0, True) or True
+A.startup.turn_off = lambda: changed.append("off") or on.__setitem__(0, False) or True
 app._check_startup()
-assert not touched, "the sign-in task is never touched, or even looked at"
-app.on_tray("go-back")
-time.sleep(0.2)
-assert "switch.ps1" in " ".join(started[-1][0]) and started[-1][0][-3:] == ["-To", "Original", "-Yes"]
+items = {i.text: i for i in app.tray_menu()}
+assert items["Start with Windows"].enabled and not items["Start with Windows"].checked
 assert "Restart the MFD app" in items and "Exit" in items
-app.original = None
 app.on_tray("startup")
-assert wait(lambda: len(touched) >= 2), "once this version isn't on trial, it works as usual"
+assert wait(lambda: changed == ["on"]) and wait(lambda: app._starts_with_windows), "Start with Windows: on"
+assert {i.text: i for i in app.tray_menu()}["Start with Windows"].checked
+app.on_tray("startup")
+assert wait(lambda: changed == ["on", "off"]) and wait(lambda: not app._starts_with_windows), "and off again"
 A.subprocess.Popen = real_popen
 pygame.quit()
-print("tray menu: opens the editor. While you're trying this version, it can go back, and never changes Start with Windows")
+print("tray menu: opens the editor, and switches Start with Windows on and off")
 
 # ================================================================ settings
 with tempfile.TemporaryDirectory() as t:
@@ -685,7 +681,6 @@ with tempfile.TemporaryDirectory() as t:
     (t / "config.json").write_text(json.dumps(old), encoding="utf-8")
     cfg = P.load_settings(store)
     assert json.loads((t / "config.json").read_text()) == old and cfg["sc_keys"]["buttons"]["11"]["keys"] == "not a key"
-assert trial.original() is None or (trial.original() / "run.bat").exists()
 print("settings: the panel and the settings each have their own file, and old buttons are never lost")
 
 # ================================================================ only one MFD app at a time

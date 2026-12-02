@@ -1,6 +1,5 @@
 @echo off
-rem Starts this version on the MFD, or restarts it if it's already running. It won't start while another MFD app
-rem is running, so use try-on-mfd.bat to switch from your original one.
+rem Starts the MFD app, or restarts it if it's already running. It won't start while another MFD app is running.
 cd /d "%~dp0"
 set "PY=.venv\Scripts\pythonw.exe"
 rem until this version has its own setup, it uses the main project's Python

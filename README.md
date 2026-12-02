@@ -6,9 +6,7 @@ preview, and use it on the MFD. This is an unofficial project, and isn't connect
 | File | What it does |
 |---|---|
 | `edit.bat` | Opens the editor in your browser. If an older version of it is running, it's replaced, and your unsaved changes are kept. |
-| `try-on-mfd.bat` | Puts this version on your MFD. See [Try it on your MFD](#try-it-on-your-mfd). |
-| `back-to-my-mfd.bat` | Goes back to your original MFD app |
-| `run.bat` / `stop.bat` | Start (or restart) and stop this version |
+| `run.bat` / `stop.bat` | Start (or restart) and stop the MFD app. It's also in the tray menu, and can start with Windows. |
 
 ## The editor
 
@@ -134,7 +132,7 @@ the one that's showing. If a panel can't be read, the MFD keeps the version it h
 
 ## Sounds, alert lights and messages
 
-These came from your original app, and work the same way. The first three are in the tray menu.
+The first three are in the tray menu.
 
 - **Button sounds:** off (unless you choose one), or one of five short, military-style sounds, and its volume. Each
   press of a button around the screen makes one sound. Two rising means it's waiting for a second press (EJECT, turning
@@ -151,21 +149,16 @@ These came from your original app, and work the same way. The first three are in
   notification in Game.log. The game doesn't say which fuel, so one message covers both. Only the notification's title
   is read. There's no message for missiles or ammo, and no quantum fuel warning, because the game doesn't send those.
 
-## Try it on your MFD
+## The MFD app
 
-`try-on-mfd.bat` asks first, then closes your original MFD app and starts this one. **It never changes your original app,
-its settings or its sign-in task.**
+It runs in the tray, and its menu has **Open the panel editor**.
 
-- **To go back:** use **Go back to your original MFD app** in the tray menu, or `back-to-my-mfd.bat`.
-- **Restarting the PC also brings back your original app**, because Windows still starts that one. Until this version
-  replaces it, **Start with Windows** is switched off in this version's tray menu.
+- **Start with Windows** starts it in the tray when you sign in, with a Task Scheduler task. There's only ever one, so
+  turning it on replaces one that starts another copy of the MFD app.
 - **Only one MFD app can run at a time**, so one press can never be handled by both.
-- **If this version doesn't start properly**, your original app is started again, if it was running before.
-- It won't switch while Star Citizen is running, but you can go back at any time.
-
-Otherwise it works like your original app. Your panel is on switch position 1, with blank ones on 2 and 3, until you
-change them. The first time it or the editor starts, it adds those to your library. MENU's HSI and SYS pages are now
-on the bottom buttons, to make room for your panels. The tray menu also has **Open the panel editor**.
+- Your panel is on switch position 1, with blank ones on 2 and 3, until you change them. The first time it or the
+  editor starts, it adds those to your library. MENU's HSI and SYS pages are on the bottom buttons, to make room for
+  your panels.
 
 ## Behavior can't be edited away
 
@@ -220,11 +213,9 @@ scmfd/
   panel.py      the panel format: checking, presets, warnings, color sets, and all the files above
   presets.json  the presets
   styles.py     the style choices
-  trial.py      finds the original app while you're trying this version
   sounds.py     the optional button sounds, made in code (there are no sound files)
   web/          the page
   (the rest)    the MFD app
-switch.ps1      switches between this version and the original
 tests/          run each with python
   test_panel.py, test_preview.py, test_editor.py    panels and the editor
   test_library.py   your library, the switch, broken files, and two programs changing things at once
@@ -236,7 +227,7 @@ tests/          run each with python
                     backlight as a %, and H-FUEL LOW and REFUEL COMPLETE (from the original app)
   test_mirror.py    Show on MFD, saved panels, the tray menu, and running one app at a time
   test_start.py     starts the whole app, and uses Show on MFD with the real editor
-  test_switch.py    switching, with stand-ins for both apps (takes about 2 minutes)
+  test_startup_task.py    Start with Windows, with a stand-in for Task Scheduler
   test_update.py    a newer editor replacing an older one
   check_my_panel.py    compares a panel that's been through the editor with an earlier record, then again with a
                        library, after showing other panels

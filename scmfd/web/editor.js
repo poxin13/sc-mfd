@@ -234,7 +234,7 @@ async function watch() {
       follow();
     } catch (e) {
       if (e instanceof Refused && e.code === 403) {
-        stopped("Open the editor with edit.bat", "This page is from an earlier time, or wasn't opened by the editor.");
+        stopped("Open the editor from the MFD app's tray menu", "This page is from an earlier time, or wasn't opened by the editor.");
         return;
       }
       failed += 1;
@@ -448,7 +448,7 @@ function buildSituations() {
 
 // what the MFD app says about showing the preview
 const ON_MFD = {
-  closed: "This is a preview. To use Show on MFD, run try-on-mfd.bat first.",
+  closed: "This is a preview. To use Show on MFD, start the MFD app first.",
   starting: "This is a preview. The MFD app is starting.",
   ready: "This is a preview. Show on MFD puts it on your MFD too, and nothing is sent to the game.",
   game: "This is a preview. Show on MFD is off while Star Citizen is running.",
@@ -1794,13 +1794,13 @@ function buildTop() {
 
 async function start() {
   if (!KEY) {
-    stopped("Open the editor with edit.bat", "This page only works when the editor opens it.");
+    stopped("Open the editor from the MFD app's tray menu", "This page only works when the editor opens it.");
     return;
   }
   try {
     info = await get("/api/state");
   } catch (e) {
-    if (e instanceof Refused && e.code === 403) stopped("Open the editor with edit.bat", "This page is from an earlier time, or wasn't opened by the editor.");
+    if (e instanceof Refused && e.code === 403) stopped("Open the editor from the MFD app's tray menu", "This page is from an earlier time, or wasn't opened by the editor.");
     else $("stopped").hidden = false;
     return;
   }

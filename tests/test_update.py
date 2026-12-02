@@ -29,7 +29,7 @@ def wait(check, secs=15.0):
 def build(name, extra):
     """A copy of this version that counts as a different one."""
     shutil.copytree(APP / "scmfd", tmp / name / "scmfd", ignore=shutil.ignore_patterns("__pycache__"))
-    with open(tmp / name / "scmfd" / "trial.py", "a", encoding="utf-8") as f:
+    with open(tmp / name / "scmfd" / "styles.py", "a", encoding="utf-8") as f:
         f.write(f"\n# {extra}\n")
     return tmp / name
 

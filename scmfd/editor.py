@@ -862,7 +862,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         key = (self.headers.get("X-Editor-Key") or "").encode("utf-8", "replace")
         if not hmac.compare_digest(key, self.editor.key.encode("utf-8")):
-            self._refuse(403, "Open the editor with edit.bat")
+            self._refuse(403, "Open the editor from the MFD app's tray menu")
             return False
         if self.headers.get("X-From") != "mfd":
             with self.editor.news:

@@ -16,7 +16,7 @@ os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
 
 import pygame  # noqa: E402
 
-from . import __version__, panel as panels, startup, styles, trial, winmon  # noqa: E402
+from . import __version__, panel as panels, startup, styles, winmon  # noqa: E402
 from .config import DATA, ROOT, load_config, load_state, save_config, save_state  # noqa: E402
 from .crt import CrtStartup  # noqa: E402
 from .hw import InputManager, vidpid  # noqa: E402
@@ -169,7 +169,6 @@ class App:
         self._light_repeat = None        # [action, step, when to step again] while DAY / NGT is held
         self._mon_missing = False
         self._starts_with_windows = False
-        self.original = trial.original() if self.hardware else None     # an earlier version you can go back to
         self._next_tray = 0.0
         self.crt = CrtStartup()          # startup animation
         self._mfd_was_on = None          # None = the app has only just started
@@ -742,9 +741,7 @@ class App:
             Item("After a button press, stay on for", enabled=rules.auto,
                  items=choices("wake", WAKE_CHOICES, rules.wake_min, minutes)),
             SEPARATOR,
-            *((Item("Start with Windows (still your original MFD app)", enabled=False),
-               Item("Go back to your original MFD app", "go-back")) if self.original else
-              (Item("Start with Windows", "startup", checked=self._starts_with_windows),)),
+            Item("Start with Windows", "startup", checked=self._starts_with_windows),
             Item("Restart the MFD app", "restart"),
             Item("Exit", "exit"),
         )
@@ -754,9 +751,6 @@ class App:
         now = self.clock()
         if name == "editor":
             self._start_program([sys.executable, "-m", "scmfd.editor"])
-        elif name == "go-back" and self.original:
-            self._start_program(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                                 str(ROOT / "switch.ps1"), "-To", "Original", "-Yes"])
         elif name == "toggle":
             self._stop_mirror()
             self.power.toggle(now)
@@ -805,7 +799,7 @@ class App:
             self.cfg["sounds"].update(style=self.sounds.style, volume=self.sounds.volume)
             save_config(self.cfg)
             self.sounds.play("press")          # so you can hear it
-        elif name == "startup" and not self.original:
+        elif name == "startup":
             threading.Thread(target=self._toggle_startup, name="startup", daemon=True).start()
         elif name == "restart":
             subprocess.Popen(["cmd", "/c", str(ROOT / "run.bat")], cwd=str(ROOT),
@@ -839,13 +833,9 @@ class App:
         save_config(self.cfg)
 
     def _check_startup(self):
-        if self.original:
-            return
         self._starts_with_windows = startup.is_on()      # asks Windows, which can be slow at sign-in
 
     def _toggle_startup(self):
-        if self.original:
-            return           # the sign-in task belongs to the original app
         (startup.turn_off if startup.is_on() else startup.turn_on)()
         self._check_startup()
 

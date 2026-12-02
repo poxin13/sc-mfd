@@ -6,8 +6,10 @@ It uses a Task Scheduler task that runs when you sign in. Windows gets to the St
 From a command line (used by autostart-on.bat / autostart-off.bat):  python -m scmfd.startup on|off
 """
 import ctypes
+import html
 import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -30,8 +32,9 @@ def folder():
 
 
 def how():
-    """How it starts with Windows: "task", "shortcut", or None if it doesn't."""
-    if _task() == "on":
+    """How this MFD app starts with Windows: "task", "shortcut", or None if it doesn't. A sign-in task that starts the
+    MFD app in another folder (an earlier copy, say) doesn't count: turning this on replaces it."""
+    if _task() == "on" and same_folder(where(), ROOT):
         return "task"
     return "shortcut" if (folder() / SHORTCUT).exists() else None
 
@@ -50,12 +53,28 @@ def turn_on():
 
 
 def turn_off():
+    """Stop this MFD app starting with Windows. Another folder's sign-in task is left alone."""
     (folder() / SHORTCUT).unlink(missing_ok=True)
-    if _task() is not None:
+    if _task() is not None and same_folder(where(), ROOT):
         done = _run(["schtasks", "/delete", "/tn", TASK, "/f"])
         if done is not None and done.returncode != 0:
             log.error("couldn't remove the sign-in task: %s", done.stderr.strip()[:300])
     return not is_on()
+
+
+def where():
+    """The folder the sign-in task starts an MFD app in, or None if there's no task (or it can't be read)."""
+    found = re.search(r"<WorkingDirectory>([^<]*)</WorkingDirectory>", _task_xml() or "")
+    text = html.unescape(found.group(1)).strip() if found else ""
+    return Path(text) if text else None
+
+
+def same_folder(a, b):
+    """Are these the same folder? (Windows ignores case, and a slash at the end.)"""
+    if a is None or b is None:
+        return False
+    a, b = (os.path.normcase(os.path.abspath(str(p))).rstrip("\\/") for p in (a, b))
+    return a == b
 
 
 # ---- how it's done ------------------------------------------------------------
@@ -85,15 +104,24 @@ def _quoted(text):
 
 
 def _pythonw():
+    """The Python for this MFD app: its own, or (like run.bat) the one in the folder above."""
+    for venv in (ROOT / ".venv", ROOT.parent / ".venv"):
+        if (venv / "Scripts" / "pythonw.exe").is_file():
+            return venv / "Scripts" / "pythonw.exe"
     return ROOT / ".venv" / "Scripts" / "pythonw.exe"
+
+
+def _task_xml():
+    done = _run(["schtasks", "/query", "/tn", TASK, "/xml"])
+    return done.stdout if done is not None and done.returncode == 0 else None
 
 
 def _task():
     """The sign-in task: "on", "off" (switched off in Task Scheduler), or None if there isn't one."""
-    done = _run(["schtasks", "/query", "/tn", TASK, "/xml"])
-    if done is None or done.returncode != 0:
+    xml = _task_xml()
+    if xml is None:
         return None
-    settings = done.stdout.partition("<Settings>")[2].partition("</Settings>")[0]
+    settings = xml.partition("<Settings>")[2].partition("</Settings>")[0]
     return "off" if "<Enabled>false</Enabled>" in settings else "on"
 
 
