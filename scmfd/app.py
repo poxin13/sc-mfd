@@ -2,6 +2,7 @@
 render loop."""
 import argparse
 import math
+import random
 import logging
 import os
 import subprocess
@@ -62,6 +63,7 @@ FADE_STEPS_HZ = 20                    # the missile fade changes the lights at m
 REFUEL_NEWS_S = 60                    # REFUEL COMPLETE only for one this recent, not old ones already in Game.log
 SOUND_DEMO = (("press", 0.0), ("armed", 0.7), ("confirm", 1.5), ("refused", 2.3))      # Play them all
 FLASH_PREVIEW_S = (1.5, 2.5)          # choosing a brightness shows it: HIT's blink, then the missile fade
+SIGNAL_LOST_S = 2.5                   # after an eject: SIGNAL LOST, this long (any button ends it sooner)
 SETTINGS_EVERY_S, SETTINGS_RESEND_S = 0.5, 5.0     # the editor's Settings tab: how often to check, and to tell it anyway
 # Alert frames around the edge of every page
 # frame, from the screen edge inward: (offset, thickness, brightness) at 768 px. A solid band, then
@@ -180,6 +182,7 @@ class App:
         self._light_repeat = None        # [action, step, when to step again] while DAY / NGT is held
         self._mon_missing = False
         self._starts_with_windows = False
+        self.signal_lost_until = -1.0    # SIGNAL LOST after an eject, until this time
         self._settings_sent, self._settings_found, self._settings_at, self._settings_sent_at = None, 0, -99.0, -99.0
         self._gamelog_problem = ""       # why the Game.log chosen in the editor couldn't be used
         self._telemetry = (None, "")     # (switched on in Windows?, what happened when you switched it on)
@@ -747,6 +750,7 @@ class App:
             "lights": self.lights, "lights_choices": sorted({*LIGHT_CHOICES, self.lights}),
             "flash": self.alert_flash, "flash_choices": [0, *FLASH_CHOICES],
             "animation": bool(self.cfg["startup_animation"].get("enabled", True)),
+            "signal_lost": bool(self.cfg["eject"].get("signal_lost", True)),
             "sound": self.sounds.style, "sounds": [list(x) for x in SOUND_STYLES.items()], "volume": self.sounds.volume,
             "volumes": list(SOUND_VOLUMES), "sound_problem": bool(self.sounds.problem),
             "startup": bool(self._starts_with_windows),
@@ -851,6 +855,9 @@ class App:
         elif name == "animation":
             settings = self.cfg["startup_animation"]
             settings["enabled"] = _on_off(value, bool(settings.get("enabled", True)))
+            save_config(self.cfg)
+        elif name == "signal-lost" and value in ("on", "off"):
+            self.cfg["eject"]["signal_lost"] = value == "on"
             save_config(self.cfg)
         elif name == "play-animation":
             if not self.power.on and not self.power.button(now):
@@ -1053,9 +1060,35 @@ class App:
         sound = (e[0] == "button" and e[2] and page is not None and not page.exclusive
                  and (self.hw.button_action(e[1]) or "").startswith(("osb", "inner")))
         self.sound_result = None
+        if e[0] == "button" and e[2] and self.t < self.signal_lost_until:
+            self.signal_lost_until = -1.0         # any button brings the picture back, and still does its job
         self._handle_input(e)
         if sound:
             self.sounds.play(self.sound_result or "press")      # after any keys have been sent
+
+    def signal_lost(self):
+        """EJECT was sent: SIGNAL LOST for a moment, as if the ship's feed had cut out, if that's on in Settings."""
+        if self.cfg["eject"].get("signal_lost", True):
+            self.signal_lost_until = self.t + SIGNAL_LOST_S
+            log.info("ejected: SIGNAL LOST")
+
+    def _draw_signal_lost(self, sym, S):
+        """Faint static, a rolling band, and SIGNAL LOST. It never flashes, and alert borders still go on top."""
+        p = self.paint
+        dim = p.color("dim")
+        rng = random.Random(int(self.t * 15))         # the static changes 15 times a second
+        for _ in range(260):
+            k = rng.uniform(0.12, 0.45)
+            x, y, w = rng.randrange(S), rng.randrange(S), rng.randrange(p.px(2), p.px(34))
+            pygame.draw.rect(sym, tuple(round(c * k) for c in dim), (x, y, w, p.px(2)))
+        band = round((self.t * 0.35 % 1.0) * S)
+        sym.fill(tuple(round(c * 0.18) for c in dim), (0, band, S, p.px(26)))
+        mid = round(S * 0.45)
+        r = pygame.Rect(0, 0, round(S * 0.6), p.px(120))
+        r.center = (S // 2, mid)
+        p.tile(sym, r, (0, 0, 0), cut=8)
+        p.text(sym, "SIGNAL LOST", (S / 2, mid - p.px(16) - p.cap_shift(p.px(50))), size=50, color="fg")
+        p.text(sym, "NO CARRIER", (S / 2, mid + p.px(34) - p.cap_shift(p.px(22))), size=22, color="dim")
 
     def _handle_input(self, e):
         kind = e[0]
@@ -1334,8 +1367,11 @@ class App:
         self.paint.scale = S / BASE
         self._mix_white()
         self.soft_areas.clear()
-        self.page.draw(sym)
-        self._draw_frame(sym, S)
+        if self.t < self.signal_lost_until:
+            self._draw_signal_lost(sym, S)
+        else:
+            self.page.draw(sym)
+            self._draw_frame(sym, S)
         if alert:
             self._draw_alert_frame(sym, S, alert)
         apply_glow(sym, self.glow)
@@ -1463,6 +1499,8 @@ class App:
         menu = self.page.menu
         if menu is None and not self.popup_showing:
             return
+        if self.t < self.signal_lost_until or (menu is None and getattr(self.page, "warning_up", False)):
+            return                 # nothing covers SIGNAL LOST or the big EJECT warning
         p, area = self.paint, self.popup_rect(S)
         panel = pygame.Surface(area.size, 0, 32)
         border = panel.get_rect().inflate(-2 * p.px(5), -2 * p.px(5))      # leaves a black gap around it

@@ -23,6 +23,9 @@ sys.path.insert(0, str(APP))
 from scmfd import config, editor as E, layout, panel as P, styles  # noqa: E402
 
 old = json.loads((MAIN / "my-panel" / "config.json").read_text(encoding="utf-8"))
+# changed on purpose since the record was made: EJECT's first press shows a big warning (2026-12-02)
+ON_PURPOSE = {f"pictures: {name!r} is different" for name in
+              ("prompt: EJECT", "prompt: EJECT, after the press", *(f"prompt: EJECT frame {k:02d}" for k in range(12)))}
 with tempfile.TemporaryDirectory(prefix="scmfd check ") as tmp:
     tmp = pathlib.Path(tmp)
     setup = tmp / "my-setup"
@@ -70,7 +73,9 @@ with tempfile.TemporaryDirectory(prefix="scmfd check ") as tmp:
     r = subprocess.run([sys.executable, str(tmp / "tests" / "reference.py"), "check", str(APP)], capture_output=True,
                        text=True, encoding="utf-8", timeout=200, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
     print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-800:])
-    assert r.returncode == 0 and "IDENTICAL" in r.stdout, r.stdout[-1500:] + r.stderr[-1500:]
+    different = {line for line in r.stdout.splitlines() if line.startswith(("pictures:", "keys:"))}
+    assert different == ON_PURPOSE and f"DIFFERENT: {len(ON_PURPOSE)} differences" in r.stdout, \
+        (sorted(different ^ ON_PURPOSE), r.stdout[-1500:] + r.stderr[-1500:])
 
     # ---- again, with a library
     first_start = ("import pathlib, sys; from scmfd import config, panel; folder = pathlib.Path(sys.argv[1]); "
@@ -110,10 +115,10 @@ with tempfile.TemporaryDirectory(prefix="scmfd check ") as tmp:
     assert len(shown) == 1 and shown[0].endswith(f" [(1, 'ship', {n}), (2, 'panel-2', {n}), (3, 'panel-3', 0)]"), r.stdout[-900:] + r.stderr[-900:]
     different = {line for line in lines if line.startswith(("pictures:", "keys:"))}
     allowed = {f"pictures: {name!r} is different" for name in ("page MENU", "MENU from SHIP", "popup: sym_up", "popup: profile_2",
-                                                              "popup: profile_3")}
+                                                              "popup: profile_3")} | ON_PURPOSE
     assert different == allowed and f"DIFFERENT: {len(allowed)} differences" in r.stdout, sorted(different ^ allowed)
     counted = next(line for line in lines if line.endswith("button tests"))
     print(f"with a library: {counted}, after showing other panels {shown[0].split()[1]} times. Only MENU, and what SYM and the "
-          "switch show, are different")
+          "switch show, are different (and EJECT's warning, on purpose)")
 assert config.DATA == APP / "my-setup"
 print("ALL OK")

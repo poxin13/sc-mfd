@@ -597,6 +597,7 @@ class ShipPage(Page):
         self.states = {}  # button -> telemetry state key shown as boxed when on
         self.in_game = set()   # bound to the MFD button in Star Citizen itself: nothing to send
         self.confirm = {}      # button -> "always" needs a second press, "off" only to switch off
+        self.ejects = set()    # EJECT buttons: SIGNAL LOST once one has been sent
         self.holds = {}        # button -> text to show once its keys are being held down
         self.on_foot = set()   # buttons that stay bright on foot and in EVA
         self.choices = {}      # button -> [(parsed keys, combo), ...] picked from a small menu
@@ -627,6 +628,8 @@ class ShipPage(Page):
             combo = combos[0]
             if b.get("confirm"):
                 self.confirm[n] = "off" if b["confirm"] == "off" else "always"
+            if b.get("preset") == "eject" or str(b.get("name", "")).strip().upper() == "EJECT":
+                self.ejects.add(n)
             if b.get("on_foot"):
                 self.on_foot.add(n)
             if b.get("hold"):
@@ -834,6 +837,8 @@ class ShipPage(Page):
         elif confirm == "off":
             self.switched_on[n] = self.app.t
         self._send(parsed, combo, name)
+        if confirm == "always" and n in self.ejects:
+            self.app.signal_lost()
         if n in self.holds:
             self.hold = [n, self.app.t, False]
 
@@ -930,6 +935,67 @@ class ShipPage(Page):
         self.app.popup = None      # they share a spot, so the newest message replaces the last one
 
     @property
+    def warning_up(self):
+        """Is the big warning up, for a button that always needs a second press, such as EJECT?"""
+        n = self.armed[0]
+        return self._is_armed(n) and self.confirm.get(n) == "always" and self.app.t < self.note[2]
+
+    WARNING_SIZE = (0.62, 0.36)      # the big warning: width and height, as parts of the screen
+
+    def draw_warning(self, s):
+        """EJECT? PRESS AGAIN, big, with a warning sign, on a solid panel in the middle of the screen. It's a big deal in
+        the game, so it covers the middle widgets until you press again or it times out."""
+        p, S = self.p, s.get_width()
+        red = p.color("alert")
+        box = pygame.Rect(0, 0, round(S * self.WARNING_SIZE[0]), round(S * self.WARNING_SIZE[1]))
+        box.center = (round(S / 2), round(S * 0.445))
+        p.tile(s, box, (0, 0, 0), cut=10)
+        p.tile(s, box, red, w=2, cut=10)
+        # the warning sign: a red triangle with a "!"
+        cx, top, h = S / 2, box.top + p.px(20), p.px(62)
+        half = h * 0.6
+        pygame.draw.polygon(s, red, [(cx, top), (cx + half, top + h), (cx - half, top + h)], p.px(4))
+        bang = pygame.Rect(0, 0, p.px(6), round(h * 0.38))
+        bang.midtop = (round(cx), round(top + h * 0.34))
+        pygame.draw.rect(s, red, bang)
+        dot = pygame.Rect(0, 0, p.px(6), p.px(6))
+        dot.midtop = (round(cx), round(bang.bottom + p.px(5)))
+        pygame.draw.rect(s, red, dot)
+        word = pygame.Rect(0, 0, box.w - p.px(48), p.px(84))
+        word.midtop = (box.centerx, top + h + p.px(16))
+        text, size = self._warning_text(self.binds[self.armed[0]][2], word.w - p.px(32), word.h - p.px(10))
+        p.tile(s, word, tuple(round(c * 0.2) for c in red), cut=6)
+        p.tile(s, word, red, w=2, cut=6)
+        lift = p.cap_shift(p.px(size)) if "\n" not in text else 0
+        p.text(s, text, (word.centerx, word.centery - lift), size=size, color=red)
+        p.text(s, "PRESS AGAIN", (box.centerx, box.bottom - p.px(30) - p.cap_shift(p.px(26))), size=26, color=red)
+        # how long is left to press again, as a bar that shrinks
+        left = max(0.0, min(1.0, (self.note[2] - self.app.t) / self.CONFIRM_S))
+        bar = pygame.Rect(0, 0, round((box.w - p.px(48)) * left), p.px(4))
+        bar.midbottom = (box.centerx, box.bottom - p.px(10))
+        if bar.w > 0:
+            pygame.draw.rect(s, red, bar)
+
+    def _warning_text(self, name, room, tall):
+        """(text, size) for the big warning: as big as fits, then on two lines, and cut short only if it has to be."""
+        p, text = self.p, f"{name}?"
+        size = 54
+        while size > 30 and p.measure(text, size)[0] > room:
+            size -= 2
+        if p.measure(text, size)[0] > room and " " in text:
+            words = text.split()
+            cut = min(range(1, len(words)), key=lambda i: abs(len(" ".join(words[:i])) - len(" ".join(words[i:]))))
+            text = " ".join(words[:cut]) + "\n" + " ".join(words[cut:])
+            while size > 22 and (p.measure(text, size)[0] > room or p.measure(text, size)[1] > tall):
+                size -= 2
+        while p.measure(text, size)[0] > room and len(text.replace("\n", "")) > 2:
+            lines = text.split("\n")
+            longest = max(range(len(lines)), key=lambda i: p.measure(lines[i], size)[0])
+            lines[longest] = lines[longest].rstrip("?")[:-1] + ("?" if lines[longest].endswith("?") else "")
+            text = "\n".join(lines)
+        return text, size
+
+    @property
     def prompting(self):
         return self.choosing is not None or (self._is_armed(self.armed[0]) and self.app.t < self.note[2])
 
@@ -1021,7 +1087,9 @@ class ShipPage(Page):
         text, color, until = self.note   # what a button just sent, or a PRESS AGAIN prompt
         if color == "prompt" and self.app.alerting:
             color = "alert"
-        if self.app.t < until and not self.app.popup_showing:
+        if self.warning_up:
+            self.draw_warning(s)
+        elif self.app.t < until and not self.app.popup_showing:
             p.text(s, text, (S / 2, S * 0.61), size=28, color=color, fill=True, box=True)
         if self.widgets["bottom"]:
             p.dotted(s, (S * 0.22, S * 0.655), (S * 0.78, S * 0.655))

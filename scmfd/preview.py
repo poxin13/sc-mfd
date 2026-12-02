@@ -383,8 +383,10 @@ class Preview:
     def _steps_eject(self):
         key = self._find("always")
         return [(1.0, "Ready", None),
-                (2.2, "One press: it blinks red and waits", lambda: self.tap(key)),
-                (2.0, "No second press, so nothing is sent", None)]
+                (2.2, "One press: a big warning, and it waits", lambda: self.tap(key)),
+                (2.0, "No second press, so nothing is sent", None),
+                (0.8, "One press...", lambda: self.tap(key)),
+                (3.2, "...and a second sends it. Then SIGNAL LOST, unless it's off in Settings", lambda: self.tap(key))]
 
     def _steps_turrets(self):
         key = self._find("menu")
@@ -452,7 +454,7 @@ class Preview:
     def _steps_startup(self):
         def play():
             self.app.crt.start(0.0)
-        return [(4.0, "Startup animation", play)]
+        return [(4.0, "It plays when the MFD turns on, and at Star Citizen's menu", play)]
 
     def _steps_button(self, key, b):
         """What this button does, based on its type and status light."""

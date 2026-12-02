@@ -25,7 +25,8 @@ ANSWER_S = 4.0         # the editor always answers sooner than this (it waits 1 
 MAX_SIZE = 2048        # largest picture to accept, in pixels
 # what the Settings tab can change: tray-menu commands, such as "flash:50" or "auto:off"
 COMMANDS = frozenset({"auto", "off_after", "wake", "backlight", "lights", "flash", "alert-test", "animation",
-                      "play-animation", "sound", "sound-volume", "sound-demo", "startup", "gamelog", "telemetry-on"})
+                      "play-animation", "sound", "sound-volume", "sound-demo", "startup", "gamelog", "telemetry-on",
+                      "signal-lost"})
 MAX_COMMANDS, MAX_COMMAND = 20, 600     # at once, and letters in each
 
 

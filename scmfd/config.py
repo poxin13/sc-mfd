@@ -70,6 +70,10 @@ DEFAULTS = {
         # or 25, 50, 75 or 100. HIT blinks with the screen's border, and a missile fades with it.
         "flash": 0,
     },
+    "eject": {
+        # after EJECT is sent, the screen shows SIGNAL LOST for a moment, as if the ship's feed had cut out
+        "signal_lost": True,
+    },
     "sounds": {
         # a short sound when you press a button around the screen: "off", or one of the styles in sounds.py
         "style": "off",

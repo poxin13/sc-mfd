@@ -133,7 +133,8 @@ the one that's showing. If a panel can't be read, the MFD keeps the version it h
 ## Settings
 
 The **Settings** tab has the MFD app's own settings: the screen backlight, button lights and flashing them on HIT and
-missile, turning on and off with Star Citizen, Start with Windows, the startup animation and button sounds. They aren't
+missile, turning on and off with Star Citizen, Start with Windows, the startup animation, SIGNAL LOST after an eject
+and button sounds. They aren't
 part of a panel, so they're used and saved straight away. They need the MFD app to be running, because it checks and
 saves them itself. The tray menu only has what you'd do now: open the editor, turn the screen and lights on or off,
 restart and exit.
@@ -243,6 +244,7 @@ tests/          run each with python
   test_startup_task.py    Start with Windows, with a stand-in for Task Scheduler
   test_settings.py  the MFD app's side of the Settings tab, and its setup checks
   test_groups.py    groups on any side, in every style
+  test_eject.py     EJECT's big warning, and SIGNAL LOST after it
   test_update.py    a newer editor replacing an older one
   check_my_panel.py    compares a panel that's been through the editor with an earlier record, then again with a
                        library, after showing other panels

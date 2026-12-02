@@ -38,18 +38,19 @@
         <button type="button" class="on-mfd" id="on-mfd" aria-pressed="false" aria-describedby="safe" disabled>Show on MFD</button>
       </div>
 
-      <div class="mfd-space">
-        <div class="mfd" id="mfd">
-          <div class="glass" id="glass">
-            <canvas id="screen" width="756" height="756" role="img" aria-label="Live preview of the MFD screen"></canvas>
-            <div class="shade" id="shade" hidden></div>
-            <div class="boxes" id="boxes" hidden></div>
-            <div class="outline" id="outline" hidden></div>
+      <div class="stage-main">
+        <div class="mfd-space">
+          <div class="mfd" id="mfd">
+            <div class="glass" id="glass">
+              <canvas id="screen" width="756" height="756" role="img" aria-label="Live preview of the MFD screen"></canvas>
+              <div class="shade" id="shade" hidden></div>
+              <div class="boxes" id="boxes" hidden></div>
+              <div class="outline" id="outline" hidden></div>
+            </div>
           </div>
         </div>
+        <div class="situations" id="situations" role="group" aria-label="Show the MFD in different situations"></div>
       </div>
-
-      <div class="situations" id="situations" role="group" aria-label="Show the MFD in different situations"></div>
       <p class="safe" id="safe" role="status">This is a preview. It never sends keys to the game.</p>
     </section>
 
