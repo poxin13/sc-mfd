@@ -1,6 +1,9 @@
 __pycache__/
 *.pyc
 .venv/
+# the built program, and PyInstaller's working folder
+dist/
+build/
 # your own settings and panels
 my-setup/
 *.log

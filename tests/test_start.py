@@ -16,7 +16,7 @@ import types
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 CASES = {"background": (["--background"], True), "background, no screen": (["--background"], False),
-         "run.bat": ([], True), "show on mfd": (["--background"], True), "new setup": ([], True)}
+         "by hand": ([], True), "show on mfd": (["--background"], True), "new setup": ([], True)}
 if "--case" not in sys.argv:            # each start gets its own process, as it does for real
     for name in CASES:
         done = subprocess.run([sys.executable, __file__, "--case", name], timeout=90)
@@ -247,7 +247,7 @@ app = apps[0]
 assert type(app.gamelog) is gamelog.GameLog and app.hardware and not app.window_mode, "never a window on the main monitor"
 assert {"game watch", "gamelog", "telemetry", "MFD screen", "mirror", "mirror buttons"} <= results["threads"], results["threads"]
 assert results["tray"] and results["pid"] == str(os.getpid()) and not (folder / "scmfd.pid").exists()
-expect_on = results["ready"] or CASE in ("run.bat", "new setup", "show on mfd")
+expect_on = results["ready"] or CASE in ("by hand", "new setup", "show on mfd")
 assert results["on"] == expect_on, (CASE, results["ready"])
 power = [v for c, v in results["commands"] if c == S.POWER]
 if CASE == "show on mfd":

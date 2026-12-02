@@ -1,0 +1,47 @@
+# Builds SC-MFD.exe on GitHub and puts it on a release. Push a version tag to make one:
+#   git tag v1.0.0
+#   git push origin v1.0.0
+# Or run it from the Actions tab: that builds it without making a release, and you can download it from the run.
+name: Build SC-MFD.exe
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install what the app and the build need
+        run: python -m pip install -r requirements.txt -r packaging/requirements-build.txt
+      - name: Check panels and presets
+        env:
+          SDL_VIDEODRIVER: dummy
+        run: python tests/test_panel.py
+      - name: Build
+        run: python -m PyInstaller --noconfirm packaging/sc-mfd.spec
+      - name: Check the program starts
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "snapshot"
+          $p = Start-Process dist/SC-MFD.exe -ArgumentList "--snapshot", $out -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw "SC-MFD.exe --snapshot failed: $($p.ExitCode)" }
+          if (-not (Get-ChildItem $out -Filter *.png)) { throw "SC-MFD.exe drew nothing" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SC-MFD
+          path: dist/SC-MFD.exe
+      - name: Make the release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/SC-MFD.exe --title "SC MFD ${{ github.ref_name }}" --generate-notes

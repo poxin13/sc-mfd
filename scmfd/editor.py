@@ -54,6 +54,9 @@ MODIFIERS = ("lctrl", "lshift", "lalt", "rctrl", "rshift", "ralt")
 def _build():
     """Changes whenever any part of the app does."""
     folder, total = Path(__file__).parent, hashlib.sha256()
+    if config.FROZEN:                    # the built program: its code is inside SC-MFD.exe, which changes with every build
+        st = Path(sys.executable).stat()
+        total.update(f"{st.st_size}:{st.st_mtime_ns}".encode())
     for f in sorted(folder.rglob("*")):
         if f.is_file() and "__pycache__" not in f.parts:
             total.update(f.relative_to(folder).as_posix().encode() + b"\0" + f.read_bytes())

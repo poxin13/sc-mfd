@@ -19,7 +19,7 @@ os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
 import pygame  # noqa: E402
 
 from . import __version__, checks, panel as panels, startup, styles, winmon  # noqa: E402
-from .config import DATA, ROOT, load_config, load_state, save_config, save_state  # noqa: E402
+from .config import DATA, FROZEN, ROOT, load_config, load_state, program, save_config, save_state  # noqa: E402
 from .crt import CrtStartup  # noqa: E402
 from .hw import InputManager, vidpid  # noqa: E402
 from .keys import KeySender  # noqa: E402
@@ -823,7 +823,7 @@ class App:
         name, _, value = command.partition(":")
         now = self.clock()
         if name == "editor":
-            self._start_program([sys.executable, "-m", "scmfd.editor"])
+            self._start_program(program("scmfd.editor"))
         elif name == "toggle":
             self._stop_mirror()
             self.power.toggle(now)
@@ -884,7 +884,7 @@ class App:
             threading.Thread(target=self._switch_telemetry_on, name="telemetry", daemon=True).start()
         elif name == "restart":
             # a new copy closes this one first, then starts
-            self._start_program([sys.executable, "-m", "scmfd", "--replace"])
+            self._start_program(program("scmfd", "--replace"))
         elif name == "resume":
             log.info("the PC woke up")
             self.refresh_devices()
@@ -1653,7 +1653,7 @@ class App:
         if self.mfd_screen is not None:
             if self.restore_on_exit:
                 if not self.mfd_screen.close(on=True, backlight=self.backlight):
-                    log.warning("couldn't confirm the MFD screen is on - if it's dark, run screen-on.bat")
+                    log.warning("couldn't confirm the MFD screen is on - if it's dark, push the BRT knob or restart the MFD app")
             else:
                 self.mfd_screen.close(timeout=1.0)
         if self.tray is not None:
@@ -1712,7 +1712,8 @@ def _is_mfd_app(pid):
     except (OSError, subprocess.TimeoutExpired):
         return False
     line = done.stdout.lower()
-    return "scmfd" in line and "scmfd.editor" not in line
+    mine = "scmfd" in line or (FROZEN and os.path.basename(sys.executable).lower() in line)
+    return mine and "scmfd.editor" not in line and "--editor" not in line
 
 
 def _ended(pid, secs):

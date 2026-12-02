@@ -47,16 +47,16 @@ with tempfile.TemporaryDirectory() as tmp:
     app.mkdir(parents=True)
     startup.ROOT = app
 
-    # ---- the Python it uses: its own, or (like run.bat) the one in the folder above
+    # ---- the Python it uses: its own, or the one in the folder above
     assert startup._pythonw() == app / ".venv" / "Scripts" / "pythonw.exe", "neither: where it should be"
     (main / ".venv" / "Scripts").mkdir(parents=True)
     (main / ".venv" / "Scripts" / "pythonw.exe").write_bytes(b"")
-    assert startup._pythonw() == main / ".venv" / "Scripts" / "pythonw.exe", "the folder above's, like run.bat"
+    assert startup._pythonw() == main / ".venv" / "Scripts" / "pythonw.exe", "the folder above's"
     (app / ".venv" / "Scripts").mkdir(parents=True)
     (app / ".venv" / "Scripts" / "pythonw.exe").write_bytes(b"")
     assert startup._pythonw() == app / ".venv" / "Scripts" / "pythonw.exe", "its own first"
     (app / ".venv" / "Scripts" / "pythonw.exe").unlink()
-    print("Python: its own, or the one in the folder above, like run.bat")
+    print("Python: its own, or the one in the folder above")
 
     # ---- which folder the task starts
     assert startup.where() is None and startup.how() is None and not startup.is_on()

@@ -2,13 +2,41 @@
 import copy
 import json
 import logging
+import os
+import sys
 from pathlib import Path
 
 log = logging.getLogger("scmfd.config")
 
-ROOT = Path(__file__).resolve().parent.parent
-# Everything that's yours (settings and panels) is in one folder, and it's never part of the app.
-DATA = ROOT / "my-setup"
+FROZEN = bool(getattr(sys, "frozen", False))      # the built program, SC-MFD.exe, rather than Python
+# The app's folder: the project's, or the one SC-MFD.exe is in
+ROOT = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
+
+
+def _data_folder():
+    """Everything that's yours (settings and panels) is in one folder, and it's never part of the app: my-setup, next to
+    the app. If SC-MFD.exe is somewhere it can't write, such as Program Files, it's in your own app data instead."""
+    here = ROOT / "my-setup"
+    if not FROZEN or here.is_dir():
+        return here
+    try:
+        here.mkdir(parents=True, exist_ok=True)
+        probe = here / ".can-write"
+        probe.write_bytes(b"")
+        probe.unlink()
+        return here
+    except OSError:
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "SC MFD" / "my-setup"
+
+
+DATA = _data_folder()
+
+
+def program(part="scmfd", *args):
+    """The command that starts a part of this app: the MFD app ("scmfd") or the editor ("scmfd.editor")."""
+    if FROZEN:
+        return [sys.executable, *{"scmfd": [], "scmfd.editor": ["--editor"]}[part], *args]
+    return [sys.executable, "-m", part, *args]
 CONFIG_PATH = DATA / "config.json"
 STATE_PATH = DATA / "state.json"
 

@@ -3,7 +3,7 @@
 Only the 768x1024 MFD screen is ever controlled, never the main monitor. Tested on 2026-11-30: "off"
 makes the screen completely dark, Windows still treats it as connected, and "on" wakes it again.
 
-From a command line (used by screen-on.bat / screen-off.bat):  python -m scmfd.screen on|off|status
+From a command line:  python -m scmfd.screen on|off|status
 """
 import ctypes
 import logging

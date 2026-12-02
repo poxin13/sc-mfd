@@ -13,22 +13,25 @@ and isn't connected to Cloud Imperium Games, Roberts Space Industries or WINCTRL
   [synaptics.com/products/displaylink-graphics/downloads/windows](https://www.synaptics.com/products/displaylink-graphics/downloads/windows)
   (Windows 10 and 11). Once it's installed, the screen shows up in Windows' display settings as a 768 x 1024 display.
 - **Windows 10 or 11**, and **Star Citizen**.
-- **Python 3**, from [python.org](https://www.python.org/downloads/). Tick **Add python.exe to PATH** when you install it.
+
+That's all: **SC-MFD.exe** is one program, with nothing else to install.
 
 ## Getting started
 
-1. **Double-click `run.bat`.** The first time, it sets up what the app needs, which takes a minute or two. After that,
-   it starts the MFD app in the tray (the icon by the clock). `run.bat` also restarts it if it's already running.
-2. **Open the editor** from the tray icon's menu: **Open the editor (panels and settings)**.
-3. In the editor's **Settings** tab, look at **Setup**:
+1. **Download `SC-MFD.exe`** from the [latest release](../../releases/latest), and put it in a folder of its own that
+   you can write to, such as `Documents\SC MFD`. Your settings and panels are kept in a `my-setup` folder next to it.
+2. **Run it.** It starts in the tray (the icon by the clock). The program isn't signed, so the first time Windows may
+   say "Windows protected your PC": choose **More info**, then **Run anyway**.
+3. **Open the editor** from the tray icon's menu: **Open the editor (panels and settings)**.
+4. In the editor's **Settings** tab, look at **Setup**:
    - **Telemetry:** the game only sends ship data (power, shields, gear, fuel and more) when it's switched on. Press
      **Switch it on**, then close the RSI Launcher and start it again. See
      [Star Citizen's telemetry](#star-citizens-telemetry) to do it yourself instead.
    - **Game.log:** usually found by itself. If it isn't, enter where Star Citizen is installed, such as
      `C:\Program Files\Roberts Space Industries\StarCitizen\LIVE`.
    - **The MFD:** its buttons and screen should both say they're connected.
-4. Turn on **Start with Windows** in the same tab, so it's always there.
-5. **Check the keys.** Switch position 1 has an example panel, with keys from one player's Star Citizen binds. In the
+5. Turn on **Start with Windows** in the same tab, so it's always there.
+6. **Check the keys.** Switch position 1 has an example panel, with keys from one player's Star Citizen binds. In the
    editor, choose each button and make sure its keys match yours. Positions 2 and 3 start blank.
 
 The MFD's buttons are already mapped and its screen calibrated, because every CarrierAce MFD is the same. If a button
@@ -218,7 +221,9 @@ It runs in the tray, and its menu has **Open the editor (panels and settings)**.
 - **Start with Windows** starts it in the tray when you sign in, with a Task Scheduler task. There's only ever one, so
   turning it on replaces one that starts another copy of the MFD app.
 - **Only one MFD app can run at a time**, so one press can never be handled by both.
-- **Restart the MFD app**, in the tray menu, starts a new copy that closes the old one first. So does `run.bat`.
+- **Restart the MFD app**, in the tray menu, starts a new copy that closes the old one first.
+- **To update**, exit it from the tray menu, replace `SC-MFD.exe` with the new one, and run it. Your `my-setup` folder
+  stays as it is.
 - The first time it or the editor starts, it puts the example panel on switch position 1, with blank ones on 2 and 3.
   MENU's HSI and SYS pages are on the bottom buttons, to make room for your panels.
 
@@ -278,8 +283,10 @@ scmfd/
   sounds.py     the optional button sounds, made in code (there are no sound files)
   web/          the page
   (the rest)    the MFD app
-example_panel.json (in scmfd/)    the panel a new setup starts with
-run.bat         sets up Python the first time, then starts or restarts the MFD app
+  launch.py     SC-MFD.exe's front door: the MFD app, or with --editor the editor
+  example_panel.json    the panel a new setup starts with
+packaging/      how SC-MFD.exe is built (sc-mfd.spec), and its icon
+.github/workflows/release.yml    builds SC-MFD.exe on GitHub for each version tag
 tests/          run each with python
   test_panel.py, test_preview.py, test_editor.py    panels and the editor
   test_library.py   your library, the switch, broken files, and two programs changing things at once
@@ -290,6 +297,7 @@ tests/          run each with python
   test_sounds.py, test_alert_lights.py, test_fuel.py    button sounds, flashing the button lights and the
                     screen backlight, and H-FUEL LOW and REFUEL COMPLETE
   test_restart.py   restarting: closing the MFD app that's running, and only ever an MFD app
+  test_frozen.py    what's different in SC-MFD.exe: where your files go, and how it starts its parts
   test_mirror.py    Show on MFD, saved panels, the tray menu, and running one app at a time
   test_start.py     starts the whole app, and uses Show on MFD with the real editor
   test_startup_task.py    Start with Windows, with a stand-in for Task Scheduler
@@ -304,11 +312,31 @@ tests/          run each with python
 **After changing how the app starts, always run `test_start.py`.** The other tests set up one part at a time, so they
 can't see problems with starting it.
 
-It needs the packages in `requirements.txt`. `run.bat` uses a `.venv` folder here, or the one in the folder above.
+### Running it from the source code
+
+With [Python 3](https://www.python.org/downloads/):
+
+```
+py -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\pythonw -m scmfd
+```
+
+`python -m scmfd.editor` opens the editor on its own. Your files are in `my-setup` in this folder.
+
+### Building SC-MFD.exe
+
+```
+.venv\Scripts\pip install -r packaging\requirements-build.txt
+.venv\Scripts\python -m PyInstaller packaging\sc-mfd.spec
+```
+
+The program is in `dist\`. To publish a version, push a tag such as `v1.0.0`: GitHub builds `SC-MFD.exe`, checks that it
+starts, and puts it on a new release. Running the workflow from the Actions tab builds it without a release.
 
 ## Ideas for later
 
-- One program to download, so there's no Python to install
+- Signing SC-MFD.exe, so Windows doesn't warn about it
 - A use for GAIN
 - Styles for location and status, temperature and alert borders
 - Choosing where widgets go from left to right (they're always centered)

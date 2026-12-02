@@ -3,7 +3,7 @@
 It uses a Task Scheduler task that runs when you sign in. Windows gets to the Startup folder last (measured:
 47 seconds after sign-in), so the shortcut there is only used if the task can't be created.
 
-From a command line (used by autostart-on.bat / autostart-off.bat):  python -m scmfd.startup on|off
+From a command line:  python -m scmfd.startup on|off
 """
 import ctypes
 import html
@@ -14,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .config import ROOT
+from .config import FROZEN, ROOT
 
 IS_WIN = sys.platform == "win32"
 log = logging.getLogger("scmfd.startup")
@@ -103,8 +103,15 @@ def _quoted(text):
     return "'" + str(text).replace("'", "''") + "'"
 
 
+def _command():
+    """(what to run, its arguments) to start the MFD app at sign-in: SC-MFD.exe, or Python with the app."""
+    if FROZEN:
+        return Path(sys.executable), "--background"
+    return _pythonw(), ARGUMENTS
+
+
 def _pythonw():
-    """The Python for this MFD app: its own, or (like run.bat) the one in the folder above."""
+    """The Python for this MFD app, when it's run from the source code: its own, or the one in the folder above."""
     for venv in (ROOT / ".venv", ROOT.parent / ".venv"):
         if (venv / "Scripts" / "pythonw.exe").is_file():
             return venv / "Scripts" / "pythonw.exe"
@@ -131,7 +138,7 @@ def _create_task():
     # below normal priority (slow to respond while the game is busy). Priority 5 is normal.
     script = (
         "$me = [Security.Principal.WindowsIdentity]::GetCurrent().Name; "
-        f"$action = New-ScheduledTaskAction -Execute {_quoted(_pythonw())} -Argument {_quoted(ARGUMENTS)} "
+        f"$action = New-ScheduledTaskAction -Execute {_quoted(_command()[0])} -Argument {_quoted(_command()[1])} "
         f"-WorkingDirectory {_quoted(ROOT)}; "
         "$trigger = New-ScheduledTaskTrigger -AtLogOn -User $me; "
         "$user = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited; "
@@ -144,8 +151,8 @@ def _create_task():
 
 def _create_shortcut():
     script = (f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut({_quoted(folder() / SHORTCUT)}); "
-              f"$s.TargetPath = {_quoted(_pythonw())}; "
-              f"$s.Arguments = {_quoted(ARGUMENTS)}; $s.WorkingDirectory = {_quoted(ROOT)}; "
+              f"$s.TargetPath = {_quoted(_command()[0])}; "
+              f"$s.Arguments = {_quoted(_command()[1])}; $s.WorkingDirectory = {_quoted(ROOT)}; "
               f"$s.Description = 'Star Citizen MFD display'; $s.Save()")
     return _powershell(script) and (folder() / SHORTCUT).exists()
 
