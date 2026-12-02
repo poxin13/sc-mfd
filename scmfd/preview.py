@@ -386,7 +386,12 @@ class Preview:
                 (2.2, "One press: a big warning, and it waits", lambda: self.tap(key)),
                 (2.0, "No second press, so nothing is sent", None),
                 (0.8, "One press...", lambda: self.tap(key)),
-                (3.2, "...and a second sends it. Then SIGNAL LOST, unless it's off in Settings", lambda: self.tap(key))]
+                (1.2, "...and a second sends it", lambda: self.tap(key)),
+                (3.2, "The game says you've left the ship: SIGNAL LOST, unless it's off in Settings", self._leave_ship)]
+
+    def _leave_ship(self):
+        """What the game reports once you've ejected: out of your seat, in EVA."""
+        self.ship.ship, self.ship.locomotion, self.ship.on_foot = None, "EVA", True
 
     def _steps_turrets(self):
         key = self._find("menu")

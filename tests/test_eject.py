@@ -1,8 +1,12 @@
-"""EJECT: the first press shows a big warning, and once it's sent, SIGNAL LOST for a moment (a setting). With stand-ins
+"""EJECT: the first press shows a big warning, and once it's sent and the game says you've left the ship, SIGNAL LOST
+for a moment (a setting). Not every ship can eject, so nothing more happens if you're still in it. With stand-ins
 for the game and the key sender: no keys are really sent."""
+import logging
 import os
 import pathlib
+from collections import deque
 import sys
+import time
 import types
 
 os.environ["SDL_VIDEODRIVER"] = "dummy"
@@ -71,10 +75,39 @@ def fresh():
     tel.power = {k: True for k in ("PWR", "THR", "WPN", "SHLD", "COOL", "RADR", "LIFE", "GRAV", "EMIT")}
     tel.annun, tel.ifcs = {}, {"CPLD": True, "ESP": True}
     app.hit_until, app.misl_preview_until, app.misl_ignored, app.signal_lost_until = -1.0, -1.0, False, -1.0
+    app._eject_watch, app.game_tlm = None, types.SimpleNamespace(events=deque(maxlen=20), status="LIVE")
     app.popup = None
     app.goto("SHIP", remember=False)
     step(3.0)
     sent.clear()
+
+
+class Lines(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.lines = []
+
+    def emit(self, record):
+        self.lines.append(record.getMessage())
+
+
+said = Lines()
+logging.getLogger("scmfd").addHandler(said)
+logging.getLogger("scmfd").setLevel(logging.INFO)
+
+
+def eject():
+    """Both presses: EJECT is sent."""
+    app.press_osb(17)
+    step(0.5)
+    app.press_osb(17)
+    step(0.1)
+
+
+def leave():
+    """What the game says once you've ejected: out of your seat, in EVA."""
+    tel.locomotion, tel.ship, tel.on_foot = "EVA", None, True
+    step(0.1)
 
 
 ship = app.pages["SHIP"]
@@ -96,13 +129,18 @@ step(ship.CONFIRM_S + 0.2)
 assert not ship.warning_up and "EJECT?" not in words() and not sent, "it times out, and nothing is sent"
 print("EJECT's first press: a big warning that nothing covers, in the middle of the screen, until it times out")
 
-# the second press sends it, then SIGNAL LOST
+# the second press sends it, and once the game says you've left the ship, SIGNAL LOST
 fresh()
-app.press_osb(17)
-step(0.5)
-app.press_osb(17)
-step(0.1)
-assert len(sent) == 1 and not ship.warning_up and app.t < app.signal_lost_until, "sent, then SIGNAL LOST"
+said.lines.clear()
+eject()
+assert len(sent) == 1 and not ship.warning_up and app.signal_lost_until < app.t, "sent, but nothing more yet"
+step(1.0)
+assert app.signal_lost_until < app.t and "GEAR" in words(), "you're still in your seat"
+leave()
+assert app.t < app.signal_lost_until, "the game says you've left: SIGNAL LOST"
+assert any("watching" in line and "RSI ZEUS CL" in line for line in said.lines), said.lines
+assert any("locomotion SEATED -> EVA" in line for line in said.lines) and any("left RSI ZEUS CL" in line for line in said.lines), \
+    ("the log says what the game reported", said.lines)
 w = words()
 assert "SIGNAL LOST" in w and "NO CARRIER" in w and "EJECT" not in w and "GEAR" not in w, ("only SIGNAL LOST", w)
 app.popup_text("MFD CONNECTED")
@@ -116,10 +154,8 @@ assert len(pictures) > 1, "the static moves"
 step(A.SIGNAL_LOST_S)
 assert "SIGNAL LOST" not in words() and "GEAR" in words(), "then the page is back by itself"
 fresh()
-app.press_osb(17)
-step(0.5)
-app.press_osb(17)
-step(0.3)
+eject()
+leave()
 tel.annun = {"HIT": "MAJOR_FLASHING"}
 step(0.3)
 assert app.t < app.signal_lost_until and app._alert_color() is None, "you've ejected: the ship's HIT alert doesn't show"
@@ -134,7 +170,57 @@ app.on_input(("button", 0, False))
 assert app.t < app.signal_lost_until, "letting go doesn't"
 app.on_input(("button", 0, True))
 assert app.signal_lost_until < app.t, "any button brings the picture back"
-print("the second press sends EJECT, then SIGNAL LOST: faint moving static, nothing over it, not even HIT, any button ends it")
+print("the second press sends EJECT, and once you've left the ship, SIGNAL LOST: faint moving static, nothing over it, "
+      "not even HIT, any button ends it")
+
+# a ship without an ejection seat: you're still in it, so nothing more happens, and the log says so
+fresh()
+said.lines.clear()
+eject()
+step(A.EJECT_WATCH_S + 0.5)
+assert app.signal_lost_until < app.t and app._eject_watch is None, "still seated in the same ship: no SIGNAL LOST"
+assert any("still in RSI ZEUS CL" in line for line in said.lines), said.lines
+leave()
+assert app.signal_lost_until < app.t, "getting up later on isn't an eject"
+# the other ways the game can say you've left
+for how in ("on foot", "falling over a planet", "escape pod", "leave seat event"):
+    fresh()
+    tel.game_events = app.game_tlm.events
+    app.game_tlm.events.append((time.time() - 5.0, "ACTOR_LEAVE_SEAT"))      # from before: never counts
+    eject()
+    step(0.5)
+    assert app.signal_lost_until < app.t, (how, "not yet")
+    if how == "on foot":
+        tel.locomotion, tel.ship, tel.on_foot = "ON_FOOT", None, True
+    elif how == "falling over a planet":                 # not EVA: the game may not say what you are while you fall
+        tel.locomotion, tel.ship = "UNSPECIFIED", None
+    elif how == "escape pod":
+        tel.ship = "ESCAPE POD"
+    else:
+        app.game_tlm.events.append((time.time(), "ACTOR_LEAVE_SEAT"))
+    step(0.1)
+    assert app.t < app.signal_lost_until, how
+# and what doesn't count
+for how in ("enter seat event", "not sent", "no telemetry", "no telemetry when it was sent"):
+    fresh()
+    said.lines.clear()
+    if how == "no telemetry when it was sent":
+        tel.live = False
+    eject()
+    if how == "enter seat event":
+        app.game_tlm.events.append((time.time(), "ACTOR_ENTER_SEAT"))
+    elif how == "not sent":                              # the game stopped saying, which says nothing
+        tel.locomotion, tel.ship = None, None
+    elif how == "no telemetry":
+        tel.live = False
+    step(0.5)
+    if how == "no telemetry when it was sent":
+        tel.live = True
+        leave()
+        assert any("can't say" in line for line in said.lines), said.lines
+    assert app.signal_lost_until < app.t, how
+print("SIGNAL LOST only once the game says you've left: anything but seated (on foot, in EVA, falling over a planet), "
+      "in another ship such as an escape pod, or a leave seat event; never still seated, without telemetry, or later on")
 
 # not without EJECT being sent, not for other buttons that always need two presses, and not when it's off
 fresh()
@@ -154,14 +240,13 @@ assert ship.warning_up and "SELF DESTRUCT SEQUENCE?" in [t.replace("\n", " ") fo
 step(0.5)
 app.press_osb(9)
 step(0.1)
-assert len(sent) == 1 and app.signal_lost_until < app.t, "but only EJECT gets SIGNAL LOST"
+leave()
+assert len(sent) == 1 and app.signal_lost_until < app.t and app._eject_watch is None, "but only EJECT gets SIGNAL LOST"
 fresh()
 app.on_tray("signal-lost:off")
 assert saved[-1] == {"signal_lost": False} and app.settings_state()["signal_lost"] is False
-app.press_osb(17)
-step(0.5)
-app.press_osb(17)
-step(0.1)
+eject()
+leave()
 assert len(sent) == 1 and app.signal_lost_until < app.t and "SIGNAL LOST" not in words(), "switched off in Settings"
 for junk in ("signal-lost:", "signal-lost:yes", "signal-lost"):
     app.on_tray(junk)

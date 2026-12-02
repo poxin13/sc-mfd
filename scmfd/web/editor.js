@@ -1815,7 +1815,8 @@ function settingsPane() {
       el("div", { className: "buttons" }, button("Play it now", () => setApp("play-animation")))),
     section("After EJECT",
       onOff("signal_lost", "Show SIGNAL LOST for a moment, as if the ship's feed had cut out", s.signal_lost, "signal-lost"),
-      el("p", { className: "hint" }, "Any button brings the picture back sooner. You've ejected, so the ship's HIT and missile alerts don't show over it.")),
+      el("p", { className: "hint" }, "Only once the game's telemetry says you've left the ship, because not every ship can eject. "
+        + "Any button brings the picture back sooner, and the ship's HIT and missile alerts don't show over it.")),
     section("Button sounds",
       field("Sound", choose("sound", s.sounds, s.sound, "sound"), "Only buttons make sounds, never alerts."),
       field("Volume", choose("sound-volume", s.volumes.map((v) => [v, `${v}%`]), s.volume, "sound-volume", off)),

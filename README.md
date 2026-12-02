@@ -208,8 +208,10 @@ same way, then restart the RSI Launcher.
   while the MFD is off, and the screen's own brightness never changes.
 - **Screen backlight:** the screen's own brightness steps. This MFD's screen has 9, from 1 (dimmest) to 9 (brightest).
 - **EJECT:** the first press shows a big warning that nothing covers, until you press again or it times out. Once EJECT
-  is sent, the screen shows **SIGNAL LOST** for a moment. Any button brings the picture back sooner, and the ship's HIT
-  and missile alerts don't show over it, because you've left the ship. You can switch it off in Settings.
+  is sent, the screen shows **SIGNAL LOST** for a moment, but only if the game's telemetry says you've left the ship
+  within a few seconds: not every ship can eject. Any button brings the picture back sooner, and the ship's HIT and
+  missile alerts don't show over it, because you've left the ship. You can switch it off in Settings. `scmfd.log` has
+  an `eject` line for everything the game reported in those seconds.
 - **REFUEL COMPLETE** pops up for 4 seconds when Landing Services has finished refuelling, from the game's own
   notification in Game.log. The game doesn't say which fuel, so one message covers both. Only the notification's title
   is read. There's no message for missiles or ammo, and no quantum fuel warning, because the game doesn't send those.

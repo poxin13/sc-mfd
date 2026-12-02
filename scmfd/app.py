@@ -64,6 +64,7 @@ FADE_STEPS_HZ = 20                    # the missile fade changes the lights at m
 REFUEL_NEWS_S = 60                    # REFUEL COMPLETE only for one this recent, not old ones already in Game.log
 FLASH_PREVIEW_S = (1.5, 2.5)          # choosing a brightness shows it: HIT's blink, then the missile fade
 SIGNAL_LOST_S = 2.5                   # after an eject: SIGNAL LOST, this long (any button ends it sooner)
+EJECT_WATCH_S = 6.0                   # after EJECT is sent: how long the game has to say you've left the ship
 SETTINGS_EVERY_S, SETTINGS_RESEND_S = 0.5, 5.0     # the editor's Settings tab: how often to check, and to tell it anyway
 # Alert frames around the edge of every page
 # frame, from the screen edge inward: (offset, thickness, brightness) at 768 px. A solid band, then
@@ -183,6 +184,7 @@ class App:
         self._mon_missing = False
         self._starts_with_windows = False
         self.signal_lost_until = -1.0    # SIGNAL LOST after an eject, until this time
+        self._eject_watch = None         # after EJECT is sent: what to look for, to tell whether you really left
         self._settings_sent, self._settings_found, self._settings_at, self._settings_sent_at = None, 0, -99.0, -99.0
         self._gamelog_problem = ""       # why the Game.log chosen in the editor couldn't be used
         self._telemetry = (None, "")     # (switched on in Windows?, what happened when you switched it on)
@@ -1066,8 +1068,50 @@ class App:
         if sound:
             self.sounds.play(self.sound_result or "press")      # after any keys have been sent
 
+    def eject_sent(self):
+        """EJECT was sent. Not every ship can eject, so SIGNAL LOST only comes once the game says you've left the ship.
+        Everything it reports in the next few seconds is logged."""
+        tel = self.tel
+        if not tel.live or tel.locomotion != "SEATED" or not tel.ship:
+            self._eject_watch = None
+            log.info("eject: sent, but the game's telemetry can't say you're seated in a ship (%s, %s), so no SIGNAL LOST",
+                     "live" if tel.live else "no telemetry", tel.locomotion)
+            return
+        self._eject_watch = {"at": self.t, "epoch": time.time(), "ship": tel.ship, "seen": (tel.ship, tel.locomotion),
+                             "events": set()}
+        log.info("eject: sent while seated in %s; watching for up to %.0f s to see whether you leave it",
+                 tel.ship, EJECT_WATCH_S)
+
+    def _update_eject(self):
+        w = self._eject_watch
+        if w is None:
+            return
+        tel, since = self.tel, self.t - w["at"]
+        seen = (tel.ship, tel.locomotion) if tel.live else (None, "no telemetry")
+        if seen != w["seen"]:
+            log.info("eject +%.2f s: ship %s -> %s, locomotion %s -> %s", since, w["seen"][0], seen[0], w["seen"][1], seen[1])
+            w["seen"] = seen
+        events = list(self.game_tlm.events) if self.game_tlm is not None else []
+        for when, name in events:
+            if when >= w["epoch"] and (when, name) not in w["events"]:
+                w["events"].add((when, name))
+                log.info("eject +%.2f s: event %s", when - w["epoch"], name)
+        # out of your seat: EVA in space, but over a planet the game may say ON_FOOT or UNSPECIFIED while you fall,
+        # so anything but SEATED counts. Seated in another ship (an escape pod) counts too, and so does the event.
+        left = tel.live and tel.locomotion is not None and (
+            tel.locomotion != "SEATED" or (tel.ship and tel.ship != w["ship"]))
+        left = left or any(name == "ACTOR_LEAVE_SEAT" for _, name in w["events"])
+        if left:
+            self._eject_watch = None
+            log.info("eject: the game says you've left %s, after %.2f s", w["ship"], since)
+            self.signal_lost()
+        elif since > EJECT_WATCH_S:
+            self._eject_watch = None
+            log.info("eject: still in %s after %.0f s, so no SIGNAL LOST (this ship may not have an ejection seat)",
+                     w["ship"], EJECT_WATCH_S)
+
     def signal_lost(self):
-        """EJECT was sent: SIGNAL LOST for a moment, as if the ship's feed had cut out, if that's on in Settings."""
+        """You've ejected: SIGNAL LOST for a moment, as if the ship's feed had cut out, if that's on in Settings."""
         if self.cfg["eject"].get("signal_lost", True):
             self.signal_lost_until = self.t + SIGNAL_LOST_S
             log.info("ejected: SIGNAL LOST")
@@ -1288,6 +1332,7 @@ class App:
         if self.book is not None and self.book.poll():
             self._follow_book()
         self.tel.update(dt)
+        self._update_eject()
         self.page.update(dt)
         self._update_alerts()
         self._update_news()

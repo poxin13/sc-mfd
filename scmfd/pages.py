@@ -838,7 +838,7 @@ class ShipPage(Page):
             self.switched_on[n] = self.app.t
         self._send(parsed, combo, name)
         if confirm == "always" and n in self.ejects:
-            self.app.signal_lost()
+            self.app.eject_sent()             # SIGNAL LOST once the game says you've left the ship
         if n in self.holds:
             self.hold = [n, self.app.t, False]
 
