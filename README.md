@@ -146,6 +146,8 @@ second and a half. Most widgets can be small, normal or large.
 - **Prompts, menus and popups keep their own space**, and nothing wide can go where MISL CLR appears.
 - **Warnings are never hidden without saying so.** If they don't all fit, the most important stay, and it says how many
   more there are, such as `+3 MORE`. HIT and missile borders appear on every panel, with or without this widget.
+- **While Star Citizen isn't running**, Location, Zone and air and Server show nothing from your last session
+  (the server line says `GAME NOT RUNNING`), so it never looks like you're somewhere you aren't.
 - **In a gunner's seat**, such as a MOLE's mining turret, flying is the pilot's job, so the Warnings widget leaves
   out the flight assists, `DECOUPLED`, THR's warning light and `THR OFF`. The game says which kind of seat it is.
   Pilot, copilot and crew seats, and seats it doesn't give a role for, are unchanged. The Caution lights, Power and

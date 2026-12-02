@@ -271,17 +271,23 @@ def log_ok(spot):
     return spot.gl is not None and spot.page.app.gamelog.path is not None
 
 
+def game_on(spot):
+    """Star Citizen is running and hasn't closed. Otherwise Game.log is the last session's, and where you were then
+    isn't shown: it would look like where you are now."""
+    return log_ok(spot) and bool(spot.page.app.gamelog.running) and not spot.gl.quit
+
+
 def draw_place(spot):
     """Who's in charge here (from Game.log), and the LANDED tile (from telemetry)."""
     page, s, p, tel, gl, S = spot.page, spot.s, spot.p, spot.tel, spot.gl, spot.S
     size, pad = 22, p.px(14)       # status tiles: text size, and how much wider than the text
     if not log_ok(spot):
         place, color = "GAME.LOG NOT FOUND", "dim"
-    elif gl.jurisdiction:
+    elif game_on(spot) and gl.jurisdiction:
         lawless = any(word in gl.jurisdiction for word in ("UNGOVERNED", "LAWLESS"))
         place, color = gl.jurisdiction[:26], "warn" if lawless else "info"
     else:
-        place, color = "", "info"      # unknown: leave it empty
+        place, color = "", "info"      # unknown, or the game isn't running: leave it empty
     landed = tel.live and tel.landed
     landed_w = p.measure("LANDED", size)[0] + pad
     extra = landed_w + (p.px(16) if place else 0) if landed else 0
@@ -303,7 +309,7 @@ def draw_status(spot):
     size, pad, gap = 22, p.px(14), p.px(8)
     show = layout.parts_of(spot.item)
     spots = {}                     # part -> (text, color, on)
-    if log_ok(spot):
+    if game_on(spot):              # (not the last session's)
         spots["armistice"] = ("ARMISTICE", "info", gl.armistice)
         spots["monitored"] = ("MONITORED", "info", gl.monitored)
     if tel.live and tel.breathable is not None:
@@ -349,16 +355,15 @@ def draw_server(spot):
     gl, log = spot.gl, spot.page.app.gamelog
     if not log_ok(spot):
         return
-    live = log.running and not gl.quit
     show = spot.item.get("show", "both")
-    if gl.joined_at and live:
+    if not game_on(spot):
+        server = "GAME NOT RUNNING"      # not the last session's server
+    elif gl.joined_at:
         # (pages' clock, so tests can stop every clock on the page)
         parts = [gl.region, hangar.format_countdown(pages.time.time() - gl.joined_at)]
         server = " · ".join(parts if show == "both" else parts[:1] if show == "region" else parts[1:])
-    elif gl.joined_at:
-        server = f"{gl.region} · LAST SESSION"
     else:
-        server = "NOT ON A SERVER" if live else "GAME NOT RUNNING"
+        server = "NOT ON A SERVER"
     server, size = fitting(spot, server, 20)
     spot.p.text(spot.s, server, (spot.x, spot.y), size=size, color="dim")
 

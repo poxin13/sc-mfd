@@ -303,7 +303,20 @@ for place, color in (("UEE", "info"), ("UNGOVERNED", "warn"), ("LAWLESS SPACE", 
 for temp, shown_ in ((21.4, "21°C"), (-154.0, "-154°C"), (3.4e38, None), (1000, None), (None, None)):
     got = [t for t, _ in said({"type": "status", "show": ["temperature"]}, lambda: setattr(ship, "ext_temp", temp))]
     assert got == ([shown_] if shown_ else []), (temp, got)
-print("warnings: every rule works, including NAV, quantum travel, powered down, and HIT and missile")
+# while the game isn't running, Game.log is the last session's: where you were then isn't shown, as if it were now
+ZONES = {"type": "status", "show": ["armistice", "monitored"]}
+assert said({"type": "place"}) == [("UEE", "info")] and {t for t, _ in said(ZONES)} == {"ARMISTICE", "MONITORED"}
+assert [t for t, _ in said({"type": "server"})][0].startswith("US EAST")
+for running, quit_game in ((False, False), (True, True), (False, True)):
+    def gone():
+        app.gamelog.running, app.gamelog.now.quit = running, quit_game
+    try:
+        assert said({"type": "place"}, gone) == [] and said(ZONES, gone) == [], (running, quit_game)
+        assert [t for t, _ in said({"type": "server"}, gone)] == ["GAME NOT RUNNING"], (running, quit_game)
+    finally:
+        del app.gamelog.running          # back to the stand-in's own: running
+print("warnings: every rule works, including NAV, quantum travel, powered down, and HIT and missile; and nothing from "
+      "the last session while the game isn't running")
 
 # ================================================================ whole panels
 W_USUAL = P.clean(dict(P.starter(), widgets=L.default()))

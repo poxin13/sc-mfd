@@ -25,9 +25,10 @@ from scmfd import config, editor as E, layout, panel as P, styles  # noqa: E402
 old = json.loads((MAIN / "my-panel" / "config.json").read_text(encoding="utf-8"))
 # changed on purpose since the record was made: EJECT's first press shows a big warning (2026-12-02)
 # ...and MENU shows the version number, which was 0.1.0 when the record was made
+# ...and while the game isn't running, where you were in the last session isn't shown (2026-12-02)
 ON_PURPOSE = {f"pictures: {name!r} is different" for name in
               ("prompt: EJECT", "prompt: EJECT, after the press", *(f"prompt: EJECT frame {k:02d}" for k in range(12)),
-               "page MENU", "MENU from SHIP", "popup: profile_3")}
+               "page MENU", "MENU from SHIP", "popup: profile_3", "server line: last session", "server line: game not running")}
 with tempfile.TemporaryDirectory(prefix="scmfd check ") as tmp:
     tmp = pathlib.Path(tmp)
     setup = tmp / "my-setup"
