@@ -304,23 +304,20 @@ for volume in (25, 100, 75):
 for junk in ("sound:", "sound:../x", "sound-volume:x", "sound-volume:", "sound-volume:30"):
     app.on_tray(junk)
 assert (app.sounds.style, app.sounds.volume) == ("chirp", 75) and app.running, "odd ones are ignored, and never stop the app"
-quiet.played.clear()
-app.on_tray("sound-demo")
-heard_at = []
-for _ in range(80):                    # 4 seconds
-    before = len(quiet.played)
-    step(0.05)
-    heard_at += [(round(app.t, 2), kind_of(quiet, d)[2]) for d in quiet.played[before:]]
-assert [k for _, k in heard_at] == ["press", "armed", "confirm", "refused"], heard_at
-gaps = [b[0] - a[0] for a, b in zip(heard_at, heard_at[1:])]
-assert all(0.5 < g < 1.0 for g in gaps), ("one after another, with a gap between", gaps)
+for kind in snd.KINDS:                 # the Settings tab: hear each one, in the sound you've chosen
+    quiet.played.clear()
+    app.on_tray(f"sound-test:{kind}")
+    assert [kind_of(quiet, d) for d in quiet.played] == [("chirp", 75, kind)], kind
+for junk in ("sound-test:", "sound-test:all", "sound-test:../press", "sound-demo"):
+    quiet.played.clear()
+    app.on_tray(junk)
+    assert not quiet.played and app.running, junk
 app.on_tray("sound:off")
 quiet.played.clear()
-app.on_tray("sound-demo")
-step(3.0)
-assert not quiet.played and app.settings_state()["sound"] == "off", "nothing to play when off"
+app.on_tray("sound-test:press")
+assert not quiet.played and app.settings_state()["sound"] == "off", "nothing to hear when off"
 app.on_tray("sound:chirp")
-print("off: nothing is opened or played. The Settings tab chooses a style and volume, plays it, and saves it. Play them all plays the four")
+print("off: nothing is opened or played. The Settings tab chooses a style and volume, plays it, and saves it, and plays each of the four")
 
 # ================================================================ a sound device that doesn't work
 broken = FakeMixer(fail=RuntimeError("no audio device"))
@@ -352,7 +349,7 @@ print("a sound device that doesn't work never stops a button, and choosing a sty
 # ================================================================ snapshots and previews never use sound
 preview = app_mod.App(ARGS, cfg=config._merge(CFG, {"sounds": {"style": "tick", "volume": 100}}), keys=Keys())
 assert preview.sounds.style == "off"
-assert config.DEFAULTS["sounds"] == {"style": "off", "volume": 50}, "off unless you choose one"
+assert config.DEFAULTS["sounds"] == {"style": "tick", "volume": 50}, "the avionics tick, unless you choose another"
 
 # ================================================================ the sounds themselves
 for style in [s for s in snd.STYLES if s != "off"]:

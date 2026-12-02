@@ -99,7 +99,7 @@ real_files = {f: f.read_bytes() for f in (APP / "my-setup").rglob("*") if f.is_f
 
 panel = P.starter()
 panel["buttons"]["11"]["keys"] = "n"
-panel["buttons"]["14"]["keys"] = "ralt+d"
+panel["buttons"]["15"]["keys"] = "ralt+d"
 if CASE != "new setup":
     P._write(folder / "original" / "ship.json", P.clean(panel))
 apps, sent = [], []
@@ -187,10 +187,10 @@ def show_on_mfd(app):
         shown = pygame.image.tobytes(app.panel.subsurface((x, y, size, size)), "RGB")
         want = pygame.image.tobytes(pygame.image.frombuffer(picture[2], (picture[1],) * 2, "RGBA"), "RGB")
         assert shown == want, "the MFD shows exactly the editor's preview"
-        press("osb14")
-        assert wait(lambda: state()["picked"][1] == "14"), "a button on the MFD is chosen in the editor"
+        press("osb15")
+        assert wait(lambda: state()["picked"][1] == "15"), "a button on the MFD is chosen in the editor"
         ask("POST", "/api/mode", {"mode": "try"})
-        press("osb14")
+        press("osb15")
         assert wait(lambda: state()["sent_count"] == 1) and state()["sent"][0]["keys"] == "Right Alt + D"
         assert not sent, "and nothing is sent to the game"
         draft = ask("GET", "/api/state")[1]
@@ -264,7 +264,10 @@ assert "buttons" not in saved["sc_keys"] and "colors" not in saved
 assert json.loads((folder / "switch.json").read_text())["positions"] == {"1": ["ship"], "2": ["panel-2"], "3": ["panel-3"]}
 assert sorted(f.name for f in (folder / "panels").iterdir()) == ["panel-2.json", "panel-3.json", "ship.json"]
 assert "stopped" in (folder / "scmfd.log").read_text(encoding="utf-8")
-assert app.pages["SHIP"].unset if CASE == "new setup" else app.pages["SHIP"].binds[14][3] == "ralt+d"
+if CASE == "new setup":       # the example panel, keys and all
+    assert not app.pages["SHIP"].unset and app.pages["SHIP"].binds[15][2] == "DOORS" and app.pages["SHIP"].binds[15][3]
+else:
+    assert app.pages["SHIP"].binds[15][3] == "ralt+d"
 assert {f: f.read_bytes() for f in real_files} == real_files, "your own setup isn't touched"
 print(f"started, ran and closed cleanly: {CASE}, screen {'connected' if connected else 'missing'}, MFD {'on' if expect_on else 'off'}")
 sys.stdout.flush()

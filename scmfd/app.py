@@ -1,6 +1,7 @@
 """Main application: borderless window on the MFD screen, MFD input -> actions,
 render loop."""
 import argparse
+import ctypes
 import math
 import random
 import logging
@@ -33,7 +34,7 @@ from .render import (BASE, BLACK_MARK_PX, EDGE_LINE_PX, MARK_PX, Painter, apply_
                      osb_edge_point, osb_hit)
 from .screen import Screen, find_screen  # noqa: E402
 from .sctelemetry import GameTelemetry  # noqa: E402
-from .sounds import STYLES as SOUND_STYLES, VOLUMES as SOUND_VOLUMES, ButtonSounds  # noqa: E402
+from .sounds import KINDS as SOUND_KINDS, STYLES as SOUND_STYLES, VOLUMES as SOUND_VOLUMES, ButtonSounds  # noqa: E402
 from .telemetry import LiveTelemetry  # noqa: E402
 from .tray import SEPARATOR, Item, Tray  # noqa: E402
 from .wizard import MapWizard  # noqa: E402
@@ -61,7 +62,6 @@ LIGHT_CHOICES, OFF_AFTER_CHOICES, WAKE_CHOICES = (0, 10, 25, 50, 75, 100), (1, 5
 FLASH_CHOICES = (25, 50, 75, 100)     # how bright the button lights flash during an alert, if you've chosen that
 FADE_STEPS_HZ = 20                    # the missile fade changes the lights at most this often (each is a USB command)
 REFUEL_NEWS_S = 60                    # REFUEL COMPLETE only for one this recent, not old ones already in Game.log
-SOUND_DEMO = (("press", 0.0), ("armed", 0.7), ("confirm", 1.5), ("refused", 2.3))      # Play them all
 FLASH_PREVIEW_S = (1.5, 2.5)          # choosing a brightness shows it: HIT's blink, then the missile fade
 SIGNAL_LOST_S = 2.5                   # after an eject: SIGNAL LOST, this long (any button ends it sooner)
 SETTINGS_EVERY_S, SETTINGS_RESEND_S = 0.5, 5.0     # the editor's Settings tab: how often to check, and to tell it anyway
@@ -155,7 +155,7 @@ class App:
         self.window_mode = bool(args.window)
         self.running = True
         self.t = 0.0
-        self.brt = min(1.0, max(0.05, float(st.get("brt", 0.8))))
+        self.brt = min(1.0, max(0.05, float(st.get("brt", 1.0))))
         self.off_switch = False
         try:
             self.glow = max(0.0, min(GLOW_MAX, float(st.get("glow", self.cfg["display"]["glow"]))))
@@ -224,7 +224,6 @@ class App:
         scfg = self.cfg["sounds"]
         self.sounds = ButtonSounds("off" if args.snapshot else scfg.get("style"), scfg.get("volume"))
         self.sound_result = None      # set while a press is handled: "armed", "confirm" or "refused" instead of the usual sound
-        self._sound_demo = []         # Play them all: [(when, sound), ...]
         self._refuel_seen = None      # the last REFUEL COMPLETE that was checked
         hcfg = self.cfg["hangar"]
         self.hangar = HangarStatus(refresh_hours=hcfg.get("refresh_hours", 6),
@@ -489,7 +488,7 @@ class App:
         HIT blinks exactly like the screen's border, and a missile fades like it. Off when the MFD is off."""
         if not on:
             return 0
-        if self.alert_flash:
+        if self.alert_flash and self.t >= self.signal_lost_until:       # after an eject, the ship's alerts aren't yours
             bright, since = percent_to_level(self.alert_flash), self.t - self._flash_preview_at
             hit_preview, fade_preview = since < FLASH_PREVIEW_S[0], since < sum(FLASH_PREVIEW_S)
             if self.t < self.hit_until or hit_preview:
@@ -724,16 +723,19 @@ class App:
         )
 
     def _backlight_steps(self):
-        """[(level, "44%"), ...]: each of the screen's own levels as a percentage (with lots of them, about every 10%),
-        and the one it's on. Empty until the screen has answered."""
+        """[(level, label), ...]: the screen's own brightness steps. A screen with a few (this MFD's has 9) shows each one,
+        from 1 (dimmest); one with lots shows about every 10%, and the one it's on. Empty until the screen has answered."""
         screen = self.mfd_screen
         top = (screen.backlight_max or 0) if screen is not None else 0
         if not top:
             return []
-        steps = set(range(1, top + 1)) if top <= 12 else {max(1, round(top * p / 100)) for p in range(10, 101, 10)}
+        if top <= 12:
+            return [(v, f"{v} (dimmest)" if v == 1 else f"{v} (brightest)" if v == top else str(v)) for v in range(1, top + 1)]
+        steps = {max(1, round(top * p / 100)): f"{p}%" for p in range(10, 101, 10)}
         now = screen.backlight if self.backlight is None else self.backlight
-        steps |= {now} if isinstance(now, int) and 1 <= now <= top else set()
-        return [(v, f"{round(v * 100 / top)}%") for v in sorted(steps)]
+        if isinstance(now, int) and 1 <= now <= top and now not in steps:
+            steps[now] = f"{round(now * 100 / top)}%"
+        return sorted(steps.items())
 
     def settings_state(self):
         """What the editor's Settings tab shows: your settings, and what can be checked about your setup."""
@@ -863,8 +865,8 @@ class App:
             if not self.power.on and not self.power.button(now):
                 self.power.set(True, now)
             self.play_startup()
-        elif name == "sound-demo":
-            self._sound_demo = [(self.t + at, kind) for kind, at in SOUND_DEMO]
+        elif name == "sound-test" and value in SOUND_KINDS:
+            self.sounds.play(value)            # the Settings tab: hear one of the four
         elif name in ("sound", "sound-volume"):
             if name == "sound":
                 self.sounds.set(style=value)
@@ -881,8 +883,8 @@ class App:
         elif name == "telemetry-on":
             threading.Thread(target=self._switch_telemetry_on, name="telemetry", daemon=True).start()
         elif name == "restart":
-            subprocess.Popen(["cmd", "/c", str(ROOT / "run.bat")], cwd=str(ROOT),
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            # a new copy closes this one first, then starts
+            self._start_program([sys.executable, "-m", "scmfd", "--replace"])
         elif name == "resume":
             log.info("the PC woke up")
             self.refresh_devices()
@@ -993,9 +995,7 @@ class App:
         self.misl_alert = misl and not self.misl_ignored
 
     def _update_news(self):
-        """Play them all, one sound after another, and REFUEL COMPLETE from Game.log."""
-        while self._sound_demo and self.t >= self._sound_demo[0][0]:
-            self.sounds.play(self._sound_demo.pop(0)[1])
+        """REFUEL COMPLETE from Game.log."""
         if self.gamelog is None:
             return
         done = getattr(self.gamelog.state(), "refuelled_at", None)
@@ -1583,7 +1583,9 @@ class App:
     def _alert_color(self):
         """Colour of the alert frame right now, or None when there's no alert.
         HIT: red, flickering fast. Missile: orange, pulsing slowly. Just the edge of the
-        screen, no flash of the whole display."""
+        screen, no flash of the whole display. None during SIGNAL LOST: you've ejected, so they're not yours any more."""
+        if self.t < self.signal_lost_until:
+            return None
         if self.t < self.hit_until:
             # black between flashes, so the button ticks underneath don't blink as well
             return self.paint.color("alert") if self._hit_blink_on() else (0, 0, 0)
@@ -1684,6 +1686,47 @@ def setup_logging(verbose, logfile):
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
 
 
+def close_running(wait_s=10.0):
+    """Ask the MFD app that's running to close, as Exit in its tray menu would, and wait for it. If it doesn't, it's
+    made to. Only ever an MFD app: Windows may have given its number to another program since. True if one was closed."""
+    try:
+        pid = int(PID_PATH.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return False
+    if pid == os.getpid() or not _is_mfd_app(pid):
+        return False
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.run(["taskkill", "/pid", str(pid)], capture_output=True, creationflags=hidden, timeout=30)
+    if not _ended(pid, wait_s):
+        subprocess.run(["taskkill", "/pid", str(pid), "/f"], capture_output=True, creationflags=hidden, timeout=30)
+        _ended(pid, 3.0)
+    return True
+
+
+def _is_mfd_app(pid):
+    try:
+        done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                               f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
+                              capture_output=True, text=True, errors="replace", timeout=30,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    line = done.stdout.lower()
+    return "scmfd" in line and "scmfd.editor" not in line
+
+
+def _ended(pid, secs):
+    """Wait for a program to end. True once it has, or if it already had."""
+    k32 = ctypes.windll.kernel32
+    handle = k32.OpenProcess(0x00100000, False, int(pid))      # SYNCHRONIZE
+    if not handle:
+        return True
+    try:
+        return k32.WaitForSingleObject(handle, int(secs * 1000)) == 0
+    finally:
+        k32.CloseHandle(handle)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="scmfd", description="Star Citizen display for the WINCTRL CarrierAce MFD")
     ap.add_argument("--window", action="store_true", help="run in a normal window on the main monitor (testing)")
@@ -1693,6 +1736,7 @@ def main(argv=None):
     ap.add_argument("--background", action="store_true",
                     help="start in the tray, with the screen off until it's needed (used to start with Windows)")
     ap.add_argument("-v", "--verbose", action="store_true", help="log every button press")
+    ap.add_argument("--replace", action="store_true", help="close the MFD app that's running first (a restart)")
     args = ap.parse_args(argv)
 
     winmon.set_dpi_aware()
@@ -1701,6 +1745,8 @@ def main(argv=None):
         return
     # Before touching the log: it belongs to the MFD app that's running, if there is one. This lock is the same one
     # earlier versions use, so two versions can never react to the same button.
+    if args.replace and not args.snapshot:
+        close_running()
     if not args.snapshot and not winmon.single_instance("SCMFD_single_instance"):
         print("An MFD app is already running. Close it first (Exit in its tray menu).")
         sys.exit(ALREADY_RUNNING)

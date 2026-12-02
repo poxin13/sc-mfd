@@ -20,11 +20,11 @@ DEFAULTS = {
     "display": {
         # "auto" picks the 768x1024 WINWING USB display. Or e.g. "\\\\.\\DISPLAY5".
         "monitor": "auto",
-        # Visible square [x, y, size] in panel pixels. null = bottom square of the panel.
-        "viewport": None,
+        # Visible square [x, y, size] in panel pixels (the CAL page sets it). null = bottom square of the panel.
+        "viewport": [6, 264, 756],
         "fps": 30,
         # Phosphor glow strength, 0 = off.
-        "glow": 0.8,
+        "glow": 1.0,
         "topmost": True,
         # Never take keyboard focus away from the game.
         "no_activate": True,
@@ -36,10 +36,10 @@ DEFAULTS = {
         # Where the end buttons are, as fractions of the visible square (set them on the
         # CAL page). row = x of the leftmost and rightmost button of the top/bottom rows,
         # col = y of the top and bottom button of the left/right columns.
-        "row": [0.196, 0.804],
-        "col": [0.196, 0.804],
+        "row": [0.1752, 0.83],
+        "col": [0.196, 0.856],
         # Gap between the screen edge and the label, in pixels (at 768 px).
-        "inset": 30,
+        "inset": 34,
         "font_size": 24,
     },
     "brightness": {
@@ -61,14 +61,14 @@ DEFAULTS = {
         # false = only the knob push and the tray menu turn them on and off.
         "auto": True,
         # Turn off this many minutes after Star Citizen closes.
-        "off_after_min": 5,
+        "off_after_min": 1,
         # While it isn't running, pressing any MFD button turns them on for this many minutes.
-        "wake_min": 5,
+        "wake_min": 1,
     },
     "alert_lights": {
         # flash the button lights during a HIT or missile alert, at this brightness (percent): 0 = off,
         # or 25, 50, 75 or 100. HIT blinks with the screen's border, and a missile fades with it.
-        "flash": 0,
+        "flash": 50,
     },
     "eject": {
         # after EJECT is sent, the screen shows SIGNAL LOST for a moment, as if the ship's feed had cut out
@@ -76,7 +76,7 @@ DEFAULTS = {
     },
     "sounds": {
         # a short sound when you press a button around the screen: "off", or one of the styles in sounds.py
-        "style": "off",
+        "style": "tick",
         "volume": 50,
     },
     # The picture comes on like an old CRT whenever the MFD turns on, and at Star Citizen's menu. The tray
@@ -94,10 +94,21 @@ DEFAULTS = {
         "name_contains": ["MFD"],
     },
     "controls": {
-        # false until the mapping wizard has run on this MFD.
-        "mapped": False,
+        # Every CarrierAce MFD numbers its buttons the same way, so these are already right. If a button does the wrong
+        # thing, map them again on the MFD: MENU, then MAP.
+        "mapped": True,
         # Windows button number (1-based, as in joy.cpl / SimAppPro) -> action.
-        "buttons": {str(i + 1): f"osb{i + 1}" for i in range(20)},
+        "buttons": {
+            "1": "osb1", "2": "inner1", "3": "osb2", "4": "inner2", "5": "osb3", "6": "inner3",
+            "7": "osb4", "8": "inner4", "9": "osb5", "10": "gain_up", "11": "gain_down", "12": "osb20",
+            "13": "inner16", "14": "osb19", "15": "inner15", "16": "osb18", "17": "inner14", "18": "osb17",
+            "19": "inner13", "20": "osb16", "21": "cont_down", "22": "cont_up", "23": "osb15", "24": "inner12",
+            "25": "osb14", "26": "inner11", "27": "osb13", "28": "inner10", "29": "osb12", "30": "inner9",
+            "31": "osb11", "32": "sym_down", "33": "sym_up", "34": "osb10", "35": "inner8", "36": "osb9",
+            "37": "inner7", "38": "osb8", "39": "inner6", "40": "osb7", "41": "inner5", "42": "osb6",
+            "43": "mode_day", "44": "mode_ngt", "45": "profile_3", "46": "profile_2", "47": "profile_1", "48": "brt_push",
+            "49": "brt_down", "50": "brt_up",
+        },
         # Axis number (1-based) -> {"action": "brightness", "invert": bool}.
         "axes": {},
     },

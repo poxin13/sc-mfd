@@ -1,12 +1,39 @@
-# MFD panel editor (prototype)
+# SC MFD
 
-Design your own panel for the **WINCTRL CarrierAce MFD 1.0 + USB 3.0 Instrument Display** in your browser, with a live
-preview, and use it on the MFD. This is an unofficial project, and isn't connected to Cloud Imperium Games or WINCTRL.
+A Star Citizen display for the **WINCTRL CarrierAce MFD 1.0 + USB 3.0 Instrument Display**. Its buttons press keys in
+the game, and its screen shows what needs your attention: cautions, systems that are off, gear and VTOL, alerts, where
+you are and the exec hangar. You design the panels in your browser, with a live preview. This is an unofficial project,
+and isn't connected to Cloud Imperium Games, Roberts Space Industries or WINCTRL.
 
-| File | What it does |
-|---|---|
-| `edit.bat` | Opens the editor in your browser. If an older version of it is running, it's replaced, and your unsaved changes are kept. |
-| `run.bat` / `stop.bat` | Start (or restart) and stop the MFD app. It's also in the tray menu, and can start with Windows. |
+## What you need
+
+- **The MFD**, with both of its USB cables plugged in: one is for its buttons, the other for its screen.
+- **The driver for its screen.** The screen is a DisplayLink USB display, and Windows needs DisplayLink's driver to use
+  it: **DisplayLink USB Graphics Software for Windows**, from
+  [synaptics.com/products/displaylink-graphics/downloads/windows](https://www.synaptics.com/products/displaylink-graphics/downloads/windows)
+  (Windows 10 and 11). Once it's installed, the screen shows up in Windows' display settings as a 768 x 1024 display.
+- **Windows 10 or 11**, and **Star Citizen**.
+- **Python 3**, from [python.org](https://www.python.org/downloads/). Tick **Add python.exe to PATH** when you install it.
+
+## Getting started
+
+1. **Double-click `run.bat`.** The first time, it sets up what the app needs, which takes a minute or two. After that,
+   it starts the MFD app in the tray (the icon by the clock). `run.bat` also restarts it if it's already running.
+2. **Open the editor** from the tray icon's menu: **Open the editor (panels and settings)**.
+3. In the editor's **Settings** tab, look at **Setup**:
+   - **Telemetry:** the game only sends ship data (power, shields, gear, fuel and more) when it's switched on. Press
+     **Switch it on**, then close the RSI Launcher and start it again. See
+     [Star Citizen's telemetry](#star-citizens-telemetry) to do it yourself instead.
+   - **Game.log:** usually found by itself. If it isn't, enter where Star Citizen is installed, such as
+     `C:\Program Files\Roberts Space Industries\StarCitizen\LIVE`.
+   - **The MFD:** its buttons and screen should both say they're connected.
+4. Turn on **Start with Windows** in the same tab, so it's always there.
+5. **Check the keys.** Switch position 1 has an example panel, with keys from one player's Star Citizen binds. In the
+   editor, choose each button and make sure its keys match yours. Positions 2 and 3 start blank.
+
+The MFD's buttons are already mapped and its screen calibrated, because every CarrierAce MFD is the same. If a button
+does the wrong thing, map them again on the MFD with **MENU**, then **MAP**. If the labels don't line up with the
+buttons, use **MENU**, then **CAL**.
 
 ## The editor
 
@@ -22,8 +49,9 @@ It works offline, and closes by itself about 10 minutes after you close the page
 | **Widgets** | What's in the middle of the screen. [Drag them on the preview](#widgets), or use the arrows. |
 | **Style** | How + and -, button marks and groups look. Each picture is drawn by the app. |
 | **Colors** | Built-in and [your own color sets](#your-own-color-sets), plus preview-only glow and brightness |
-| **Groups** | Which buttons on the left and right sides belong together |
-| **Below the preview** | 17 situations, such as gear and VTOL moving, HIT, missile, NAV mode and quantum travel |
+| **Groups** | Which buttons belong together, on any side |
+| **Settings** | The MFD app's own settings, and Setup. See [Settings](#settings). |
+| **Beside the preview** | 17 situations, such as gear and VTOL moving, EJECT, HIT, missile, NAV mode and quantum travel |
 | **Show on MFD** | Shows the preview on the MFD too. See [Show on MFD](#show-on-mfd). |
 
 Every change shows straight away. **Save** keeps it, **Undo** and **Redo** step through changes, and **Discard** goes
@@ -33,9 +61,9 @@ as duplicate keys, labels that overlap or run into a widget, colors that are har
 
 ### Your panels and the switch
 
-You can save up to **30 panels**, and choose which ones are on each position of the MFD's 1/2/3 switch. Your panel
-starts on **1**, with blank ones on **2** and **3**. New panels can be blank, a copy of another one, your original
-panel, or the usual layout without keys.
+You can save up to **30 panels**, and choose which ones are on each position of the MFD's 1/2/3 switch. An example
+panel starts on **1**, with blank ones on **2** and **3**. New panels can be blank, a copy of another one, the panel you
+started with, or the usual layout without keys.
 
 **You can swap panels at any time**, and it's saved straight away. A panel that's taken off the switch stays in your
 library. A position can have up to 10 panels, and a panel can be on more than one position. Each position always has
@@ -134,31 +162,51 @@ the one that's showing. If a panel can't be read, the MFD keeps the version it h
 
 The **Settings** tab has the MFD app's own settings: the screen backlight, button lights and flashing them on HIT and
 missile, turning on and off with Star Citizen, Start with Windows, the startup animation, SIGNAL LOST after an eject
-and button sounds. They aren't
-part of a panel, so they're used and saved straight away. They need the MFD app to be running, because it checks and
-saves them itself. The tray menu only has what you'd do now: open the editor, turn the screen and lights on or off,
-restart and exit.
+and button sounds. They aren't part of a panel, so they're used and saved straight away. They need the MFD app to be
+running, because it checks and saves them itself. The tray menu only has what you'd do now: open the editor, turn the
+screen and lights on or off, restart and exit.
 
 **Setup**, in the same tab, says what's working: where Game.log is (you can choose it, or a folder with it in), whether
 the game's telemetry is switched on in Windows and sending ship data, and whether the MFD's buttons and screen are
-connected, mapped and calibrated. **Switch it on** sets `GRPC_CLIENT_SERVER_ENABLED=true` for your Windows account;
-restart the RSI Launcher and the game afterwards.
+connected, mapped and calibrated.
+
+### Star Citizen's telemetry
+
+The game can send live ship data (power, shields, weapons, gear, VTOL, lights, fuel, flight assists, caution lights and
+more) to programs on your own PC. It's off unless an environment variable switches it on, so without it the MFD can
+only show what's in Game.log. The app only ever reads this data, at `127.0.0.1:2942` on your own PC.
+
+**The easy way:** in the editor, **Settings**, then **Setup**, press **Switch it on**.
+
+**Or do it yourself:**
+
+1. In the Start menu, search for **Edit environment variables for your account**, and open it.
+2. Under **User variables**, press **New...**.
+3. For **Variable name**, enter `GRPC_CLIENT_SERVER_ENABLED`. For **Variable value**, enter `true`. Press **OK**, then
+   **OK** again.
+4. **Close the RSI Launcher completely**, including its tray icon, then start it and the game again. Programs only see
+   a new environment variable when they start.
+
+**To check it's working,** sit in a ship and look at **Setup** in the editor: Telemetry says **Ship data is arriving**.
+In the game's menus it says there's no ship data yet, which is normal. To switch it off again, delete the variable the
+same way, then restart the RSI Launcher.
 
 ### Sounds, alert lights and messages
 
-The first three are in the Settings tab.
-
-- **Button sounds:** off (unless you choose one), or one of five short, military-style sounds, and its volume. Each
-  press of a button around the screen makes one sound. Two rising means it's waiting for a second press (EJECT, turning
-  a system off, EXIT in MENU). Two quick, high ones mean the MFD accepted it: that second press, or the turret menu
-  sending your choice. Two lower, falling ones mean nothing was sent (the game isn't the active window, or the button
-  has no key that works). **Play them all** plays the four. Nothing else ever makes a sound: not alerts, the knob,
-  rockers or switches. If the sound device doesn't work, the buttons still do, and the menu says so.
-- **Flash button lights on HIT and missile:** off (unless you choose it), or 25, 50, 75 or 100%. HIT blinks with the
-  screen's border, and a missile fades in and out with it until the warning ends or you press MISL CLR. Choosing a
-  level shows you both. **Test HIT** and **Test missile** show a whole alert, border too, and turn the MFD on first.
-  The lights don't flash while the MFD is off, and the screen's own brightness never changes.
-- **Screen backlight** shows each of the screen's levels as a percentage.
+- **Button sounds:** one of five short, military-style sounds (or off), and its volume. Each press of a button around
+  the screen makes one sound. Two rising means it's waiting for a second press (EJECT, turning a system off, EXIT in
+  MENU). Two quick, high ones mean the MFD accepted it: that second press, or the turret menu sending your choice. Two
+  lower, falling ones mean nothing was sent (the game isn't the active window, or the button has no key that works).
+  The buttons under the sound play each of the four. Nothing else ever makes a sound: not alerts, the knob, rockers or
+  switches. If the sound device doesn't work, the buttons still do, and the Settings tab says so.
+- **Flash the button lights on HIT and missile:** off, or 25, 50, 75 or 100%. HIT blinks with the screen's border, and
+  a missile fades in and out with it until the warning ends or you press MISL CLR. Choosing a level shows you both.
+  **Test HIT** and **Test missile** show a whole alert, border too, and turn the MFD on first. The lights don't flash
+  while the MFD is off, and the screen's own brightness never changes.
+- **Screen backlight:** the screen's own brightness steps. This MFD's screen has 9, from 1 (dimmest) to 9 (brightest).
+- **EJECT:** the first press shows a big warning that nothing covers, until you press again or it times out. Once EJECT
+  is sent, the screen shows **SIGNAL LOST** for a moment. Any button brings the picture back sooner, and the ship's HIT
+  and missile alerts don't show over it, because you've left the ship. You can switch it off in Settings.
 - **REFUEL COMPLETE** pops up for 4 seconds when Landing Services has finished refuelling, from the game's own
   notification in Game.log. The game doesn't say which fuel, so one message covers both. Only the notification's title
   is read. There's no message for missiles or ammo, and no quantum fuel warning, because the game doesn't send those.
@@ -170,16 +218,16 @@ It runs in the tray, and its menu has **Open the editor (panels and settings)**.
 - **Start with Windows** starts it in the tray when you sign in, with a Task Scheduler task. There's only ever one, so
   turning it on replaces one that starts another copy of the MFD app.
 - **Only one MFD app can run at a time**, so one press can never be handled by both.
-- Your panel is on switch position 1, with blank ones on 2 and 3, until you change them. The first time it or the
-  editor starts, it adds those to your library. MENU's HSI and SYS pages are on the bottom buttons, to make room for
-  your panels.
+- **Restart the MFD app**, in the tray menu, starts a new copy that closes the old one first. So does `run.bat`.
+- The first time it or the editor starts, it puts the example panel on switch position 1, with blank ones on 2 and 3.
+  MENU's HSI and SYS pages are on the bottom buttons, to make room for your panels.
 
 ## Behavior can't be edited away
 
 A panel file only holds settings, never code. What a button *does* is part of the app. Any button with the gear or
 VTOL status light blinks amber while it moves (except in quantum travel), whatever its words, colors or style. Presets
-set up the rest: for example, EJECT always needs two presses. **Presets and new panels never come with keys**,
-because everyone's are different.
+set up the rest: for example, EJECT always needs two presses. **Presets never come with keys**, because everyone's are
+different. The example panel does have them, so check each one against your binds.
 
 ## Your files
 
@@ -230,6 +278,8 @@ scmfd/
   sounds.py     the optional button sounds, made in code (there are no sound files)
   web/          the page
   (the rest)    the MFD app
+example_panel.json (in scmfd/)    the panel a new setup starts with
+run.bat         sets up Python the first time, then starts or restarts the MFD app
 tests/          run each with python
   test_panel.py, test_preview.py, test_editor.py    panels and the editor
   test_library.py   your library, the switch, broken files, and two programs changing things at once
@@ -238,7 +288,8 @@ tests/          run each with python
   test_widgets.py   widgets never draw outside their own space, and the stopwatch never sends anything
   test_crew.py      no pilot warnings in a gunner's seat
   test_sounds.py, test_alert_lights.py, test_fuel.py    button sounds, flashing the button lights and the
-                    backlight as a %, and H-FUEL LOW and REFUEL COMPLETE (from the original app)
+                    screen backlight, and H-FUEL LOW and REFUEL COMPLETE
+  test_restart.py   restarting: closing the MFD app that's running, and only ever an MFD app
   test_mirror.py    Show on MFD, saved panels, the tray menu, and running one app at a time
   test_start.py     starts the whole app, and uses Show on MFD with the real editor
   test_startup_task.py    Start with Windows, with a stand-in for Task Scheduler
@@ -246,21 +297,20 @@ tests/          run each with python
   test_groups.py    groups on any side, in every style
   test_eject.py     EJECT's big warning, and SIGNAL LOST after it
   test_update.py    a newer editor replacing an older one
-  check_my_panel.py    compares a panel that's been through the editor with an earlier record, then again with a
-                       library, after showing other panels
+  check_my_panel.py    for the author: compares a panel that's been through the editor with a private record of
+                       an earlier version, then again with a library, after showing other panels
 ```
 
 **After changing how the app starts, always run `test_start.py`.** The other tests set up one part at a time, so they
 can't see problems with starting it.
 
-Until this version has its own setup, it uses the Python in the folder above if it doesn't find one here. It needs the
-packages in `requirements.txt`.
+It needs the packages in `requirements.txt`. `run.bat` uses a `.venv` folder here, or the one in the folder above.
 
-## Not here yet
+## Ideas for later
 
+- One program to download, so there's no Python to install
 - A use for GAIN
 - Styles for location and status, temperature and alert borders
 - Choosing where widgets go from left to right (they're always centered)
 - Finding your keys from Star Citizen's keybinds (it will only ever read them)
-- Setup for the MFD, Game.log, telemetry and starting with Windows
 - Sharing panels

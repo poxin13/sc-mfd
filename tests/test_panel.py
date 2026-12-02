@@ -128,9 +128,14 @@ for preset in P.PRESETS:
 assert P.PRESET["eject"]["button"]["confirm"] is True
 start = P.starter()
 right = [P.STARTER.get(k) for k in ("11", "i9", "12", "i10", "13", "i11", "14", "i12", "15")]
-assert right == ["gear", "vtol", "dock", None, "headlights", None, "light_amp", "port_lock", "doors"], right
-assert ["13", "14"] in P.STARTER_GROUPS and not any({"i12", "15"} & set(g) for g in P.STARTER_GROUPS), \
-    "HDLT and LAMP joined, on big buttons like DOORS; PORT LOCK and DOORS not"
+assert right == ["gear", "vtol", "dock", None, "headlights", "light_amp", None, "port_lock", "doors"], right
+assert ["13", "i11"] in P.STARTER_GROUPS and not any({"i12", "15"} & set(g) for g in P.STARTER_GROUPS), \
+    "HDLT and LAMP joined; PORT LOCK and DOORS not"
+example = P.example()
+assert {k: b.get("preset") for k, b in example["buttons"].items()} == P.STARTER and example["groups"] == P.STARTER_GROUPS, \
+    "the usual layout is the example's, button for button"
+assert sum(1 for b in example["buttons"].values() if any(P.combos(b))) == 23 and not P.check(example), "the example has keys"
+assert example["name"] == "SHIP" and P.clean(example) == example
 assert len(start["buttons"]) == 24 and start["groups"] == P.STARTER_GROUPS
 assert not any(c for b in start["buttons"].values() for c in P.combos(b)), "a new panel has no keys"
 assert all("needs" in n["text"] for n in P.check(start)) and len(P.check(start)) == 23
@@ -205,7 +210,7 @@ print("key names: every key has one")
 with tempfile.TemporaryDirectory() as tmp:
     tmp = pathlib.Path(tmp)
     store = P.Store(tmp / "my setup")
-    assert store.load() == (P.starter(), "") and not store.folder.exists(), "just looking creates nothing"
+    assert store.load() == (P.example(), "") and not store.folder.exists(), "the example panel, and just looking creates nothing"
     first = store.start_from(cfg)
     original = store.original_path.read_bytes()
     assert store.load() == (first, "") and store.original() == first

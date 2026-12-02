@@ -86,7 +86,7 @@ assert store.path.read_bytes() == before and not store.older.exists() and store.
 store = new_store(original=False)    # someone else's new setup
 store.set_up()
 first = store.load()[0]
-assert first["buttons"] and all(not c for b in first["buttons"].values() for c in P.combos(b)), "the usual layout, without any keys"
+assert first == P.example() and any(c for b in first["buttons"].values() for c in P.combos(b)), "the example panel, keys and all"
 assert all(P.is_blank(store.load(pid)[0]) for pid in ("panel-2", "panel-3"))
 store = new_store()                  # an unreadable panel is left alone
 store.panels.mkdir(parents=True)

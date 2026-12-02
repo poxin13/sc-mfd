@@ -511,7 +511,7 @@ assert page._is_armed(17)
 pv.tap("8")
 assert not page._is_armed(17)
 for interrupt in (lambda: pv.set_panel(panel), lambda: (app.goto("MENU", remember=False), app.goto("SHIP", remember=False)),
-                  lambda: pv.tap("14"), lambda: pv.set_panel(P.starter())):
+                  lambda: pv.tap("15"), lambda: pv.set_panel(P.starter())):
     pv.set_panel(panel)
     pv.show("flying")
     watch = app.stopwatch = A.Stopwatch(lambda: now[0], 50.0)

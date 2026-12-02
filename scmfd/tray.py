@@ -2,7 +2,7 @@
 
 It runs on its own thread. The app gives it the menu with show(), and collects what you chose with
 poll(), so nothing here touches the rest of the app. It also passes on three things from Windows:
-"resume" (the PC woke up), "exit" (stop.bat asked the app to close) and "session-end" (Windows is
+"resume" (the PC woke up), "exit" (Windows asked the app to close, such as for a restart) and "session-end" (Windows is
 shutting down or you're signing out).
 """
 import ctypes
@@ -256,7 +256,7 @@ class Tray:
         if msg == WM_DISPLAYCHANGE:
             self._commands.put("display-change")
             return 0
-        if msg == WM_CLOSE:                     # stop.bat asks nicely first
+        if msg == WM_CLOSE:                     # a restart asks nicely first
             self._commands.put("exit")
             return 0
         if msg == WM_QUERYENDSESSION:

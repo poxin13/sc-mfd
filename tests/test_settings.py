@@ -98,13 +98,15 @@ def wait(check, secs=3.0):
 ask()
 assert len(mirror.sent) == 1
 tab = mirror.sent[-1]
-assert tab["auto"] is False and tab["off_after"] == 5 and tab["wake"] == 5, "(without the MFD, it doesn't follow the game)"
-assert tab["flash"] == 0 and tab["flash_choices"] == [0, 25, 50, 75, 100] and tab["lights"] == 50
-assert tab["sound"] == "off" and tab["volume"] == 50 and tab["animation"] is True and tab["startup"] is False
+assert tab["auto"] is False and tab["off_after"] == 1 and tab["wake"] == 1, "(without the MFD, it doesn't follow the game)"
+assert tab["flash"] == 50 and tab["flash_choices"] == [0, 25, 50, 75, 100] and tab["lights"] == 50
+assert tab["sound"] == "off" and tab["volume"] == 50 and tab["animation"] is True and tab["startup"] is False, \
+    "(a snapshot never makes sounds)"
+assert cfg["sounds"]["style"] == "tick", "though the setting is still the avionics tick"
 assert tab["backlight"] is None and tab["backlight_levels"] == [], "no screen"
 assert tab["gamelog"] == {"chosen": "", "reading": "", "problem": ""}
 assert tab["telemetry"] == {"windows": False, "note": "", "live": False, "status": "OFF"}
-assert tab["mfd"] == {"controls": False, "screen": False, "mapped": False, "calibrated": False}
+assert tab["mfd"] == {"controls": False, "screen": False, "mapped": True, "calibrated": True}, "mapped and calibrated already"
 ask()
 ask()
 assert len(mirror.sent) == 1, "only when something has changed..."
@@ -115,11 +117,11 @@ mirror.found = 2
 ask()
 assert len(mirror.sent) == 3, "and straight away to an editor that has just opened"
 mirror.connected = False
-ask("flash:50")
-assert app.alert_flash == 50 and len(mirror.sent) == 3, "it still uses what was chosen, but there's nobody to tell"
+ask("flash:75")
+assert app.alert_flash == 75 and len(mirror.sent) == 3, "it still uses what was chosen, but there's nobody to tell"
 mirror.connected = True
 ask()
-assert mirror.sent[-1]["flash"] == 50
+assert mirror.sent[-1]["flash"] == 75
 print("it tells the editor its settings when they change, every few seconds, and when an editor opens")
 
 # ================================================================ using what's chosen

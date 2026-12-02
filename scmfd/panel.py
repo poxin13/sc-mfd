@@ -56,13 +56,15 @@ THEMES = {
 }
 MAX_LINES, MAX_LINE, MAX_NAME, MAX_CHOICES = 3, 12, 30, 6
 MAX_SETS, MAX_SET_NAME = 40, 24      # your own color sets
-# A new panel: the usual places for things, but with no keys, because everyone's are different.
+# The usual layout: the example panel's buttons, as presets, with no keys. The example (example_panel.json) is the panel
+# a new setup starts with on switch position 1, keys and all.
 STARTER = {
     "1": "weapons_up", "i1": "weapons", "2": "weapons_down", "i2": "thrusters_up", "3": "thrusters", "i3": "thrusters_down",
     "4": "shields_up", "i4": "shields", "5": "shields_down", "6": "flight_ready", "7": "power_all", "9": "accept",
-    "10": "atc", "11": "gear", "i9": "vtol", "12": "dock", "13": "headlights", "14": "light_amp", "i12": "port_lock",
+    "10": "atc", "11": "gear", "i9": "vtol", "12": "dock", "13": "headlights", "i11": "light_amp", "i12": "port_lock",
     "15": "doors", "16": "repair", "17": "eject", "19": "stagger", "20": "turrets"}
-STARTER_GROUPS = [["1", "2"], ["i2", "i3"], ["4", "5"], ["11", "12"], ["13", "14"]]
+STARTER_GROUPS = [["1", "2"], ["i2", "i3"], ["4", "5"], ["11", "12"], ["13", "i11"]]
+EXAMPLE = Path(__file__).with_name("example_panel.json")
 
 
 class PanelError(ValueError):
@@ -291,6 +293,16 @@ def starter():
     """A new panel with the usual buttons, but no keys."""
     return clean({"format": FORMAT, "name": "SHIP", "groups": copy.deepcopy(STARTER_GROUPS),
                   "buttons": {k: dict(copy.deepcopy(PRESET[p]["button"]), preset=p) for k, p in STARTER.items()}})
+
+
+def example():
+    """The panel a new setup starts with on switch position 1: a whole one, keys and all, to change as you like. Its
+    keys are one player's binds, so check them against yours."""
+    try:
+        return clean(json.loads(EXAMPLE.read_text(encoding="utf-8")))
+    except (OSError, ValueError, PanelError) as e:
+        log.error("the example panel couldn't be read, so a new setup starts with the usual layout: %s", e)
+        return starter()
 
 
 def blank(name, like):
@@ -773,8 +785,8 @@ class Store:
         return sets
 
     def original(self):
-        """The panel you started with, or for a new setup, the usual layout without any keys."""
-        return self.read(self.original_path) if self.original_path.exists() else starter()
+        """The panel you started with: the one from older settings, or for a new setup, the example."""
+        return self.read(self.original_path) if self.original_path.exists() else example()
 
     def start_from(self, cfg):
         """Use the panel in older settings as the one to start with. Never replaces one that's already there."""

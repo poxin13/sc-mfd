@@ -756,8 +756,8 @@ function panelsPane() {
   el("div", { className: "field" }, el("span", { className: "name" }, "Add a panel"),
     el("div", { className: "gallery" }, add("blank", "Blank", "Nothing on it, in these colors"),
       add("copy", `Copy of ${panel.name}`, "The same buttons and keys"),
-      add("original", "My original panel", "The one you started with"),
-      add("usual", "Usual layout", "All the usual buttons, without keys")),
+      add("original", "The panel you started with", "Keys and all"),
+      add("usual", "The usual layout", "The same buttons, for you to set the keys")),
     full && el("p", { className: "hint" }, "That's as many as you can have. Delete one first.")));
   if (now.deleted.length) {
     parts.push(el("hr"), el("div", { className: "field" }, el("span", { className: "name" }, "Recently deleted"),
@@ -983,7 +983,7 @@ function doesBox(b) {
     list.push(`Opens a menu. Each press moves to the next of ${combos.length} choices.`,
       "Only the one you stop on is sent");
   } else if (b.confirm === "off") list.push(`Turning it off takes two presses, with a white prompt. Turning it on takes one. Sends ${shown(b.keys)}.`);
-  else list.push(`Two presses send ${shown(b.keys)}. After the first, it blinks red.`);
+  else list.push(`Two presses send ${shown(b.keys)}. After the first, a big warning waits for the second.`);
   if (b.state) list.push(...info.states[b.state].does);
   if (!b.on_foot && !ON_MFD_ONLY.includes(type)) list.push("Dimmed on foot, but still works");
   return el("div", { className: "does" },
@@ -1203,7 +1203,7 @@ const sameColors = (a, b) => Object.keys(info.colors).every((k) => String(a[k]) 
 function allSets() {
   const sets = [...Object.entries(info.themes).map(([name, colors]) => ({ name, colors, own: false })),
     ...now.sets.map((s) => ({ ...s, own: true }))];
-  if (!sets.some((s) => sameColors(s.colors, info.original_colors))) sets.push({ name: "My first colors", colors: info.original_colors, own: false });
+  if (!sets.some((s) => sameColors(s.colors, info.original_colors))) sets.push({ name: "Starting colors", colors: info.original_colors, own: false });
   return sets;
 }
 
@@ -1737,7 +1737,7 @@ const TELEMETRY = {
   "NO DATA - RECONNECTING": ["wait", "Connected, but there's no ship data yet. That's normal in the game's menus."],
   "TELEMETRY OFF IN GAME": ["bad", "The game isn't sending it."],
   "STREAM ENDED": ["wait", "The game stopped sending it."],
-  OFF: ["bad", "Switched off in the MFD app's settings file (telemetry, enabled)."],
+  OFF: ["bad", "Switched off in my-setup\\config.json (under telemetry, enabled is false)."],
 };
 
 async function followApp() {
@@ -1798,7 +1798,8 @@ function settingsPane() {
   return [head, el("p", { className: "hint" }, "These belong to the MFD app, not to a panel, so they're used and saved straight away."),
     section("Screen and button lights",
       field("Screen backlight", choose("backlight", s.backlight_levels, s.backlight ?? "", "backlight", !s.backlight_levels.length),
-        s.backlight_levels.length ? "The screen's own brightness. The BRT knob only darkens the picture." : "The screen hasn't said what it can do yet."),
+        s.backlight_levels.length ? "The screen's own brightness, in the steps it has. The BRT knob only darkens the picture."
+          : "The screen hasn't said what it can do yet."),
       field("Button lights", choose("lights", s.lights_choices.map((v) => [v, v ? `${v}%` : "Off"]), s.lights, "lights"), "DAY and NGT change this too."),
       field("Flash the button lights on HIT and missile", choose("flash", s.flash_choices.map((v) => [v, v ? `Flash at ${v}%` : "Off"]), s.flash, "flash"),
         "HIT blinks with the screen's border, and a missile fades with it. The screen itself never flashes."),
@@ -1814,12 +1815,15 @@ function settingsPane() {
       el("div", { className: "buttons" }, button("Play it now", () => setApp("play-animation")))),
     section("After EJECT",
       onOff("signal_lost", "Show SIGNAL LOST for a moment, as if the ship's feed had cut out", s.signal_lost, "signal-lost"),
-      el("p", { className: "hint" }, "Any button brings the picture back sooner. HIT and missile borders still show.")),
+      el("p", { className: "hint" }, "Any button brings the picture back sooner. You've ejected, so the ship's HIT and missile alerts don't show over it.")),
     section("Button sounds",
-      field("Sound", choose("sound", s.sounds, s.sound, "sound"), "Each choice plays, so you can hear it. Only buttons make sounds, never alerts."),
+      field("Sound", choose("sound", s.sounds, s.sound, "sound"), "Only buttons make sounds, never alerts."),
       field("Volume", choose("sound-volume", s.volumes.map((v) => [v, `${v}%`]), s.volume, "sound-volume", off)),
-      el("div", { className: "buttons" }, Object.assign(button("Play them all", () => setApp("sound-demo")), { disabled: off })),
-      el("p", { className: "hint" }, "Press, waiting for a second press, accepted, and nothing sent."),
+      el("span", { className: "name" }, "Hear what each one means"),
+      el("div", { className: "buttons" }, ...[["press", "A press"], ["armed", "Press again"], ["confirm", "Accepted"], ["refused", "Not sent"]]
+        .map(([kind, text]) => Object.assign(button(text, () => setApp(`sound-test:${kind}`)), { disabled: off }))),
+      el("p", { className: "hint" }, "Press again: the first of two presses, such as EJECT. Accepted: the second one. "
+        + "Not sent: the game isn't the active window, or the button has no key."),
       s.sound_problem && el("p", { className: "error" }, "No sound: check the PC's sound device.")),
     el("div", { className: "head" }, el("h2", {}, "Setup")),
     section("Game.log",

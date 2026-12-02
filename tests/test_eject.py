@@ -122,14 +122,19 @@ app.press_osb(17)
 step(0.3)
 tel.annun = {"HIT": "MAJOR_FLASHING"}
 step(0.3)
-assert app.t < app.signal_lost_until and app._alert_color() is not None, "a HIT alert during SIGNAL LOST still shows its border"
+assert app.t < app.signal_lost_until and app._alert_color() is None, "you've ejected: the ship's HIT alert doesn't show"
+app.alert_flash = 100
+assert app._light_level(True) == A.percent_to_level(app.lights), "and the button lights don't flash"
+step(A.SIGNAL_LOST_S)
+assert app._alert_color() is not None and app._light_level(True) in (0, 255), "a HIT that's still going shows afterwards"
 tel.annun = {}
+step(3.0)
 app.signal_lost_until = app.t + 1.0
 app.on_input(("button", 0, False))
 assert app.t < app.signal_lost_until, "letting go doesn't"
 app.on_input(("button", 0, True))
 assert app.signal_lost_until < app.t, "any button brings the picture back"
-print("the second press sends EJECT, then SIGNAL LOST: faint moving static, nothing over it, HIT still shows, any button ends it")
+print("the second press sends EJECT, then SIGNAL LOST: faint moving static, nothing over it, not even HIT, any button ends it")
 
 # not without EJECT being sent, not for other buttons that always need two presses, and not when it's off
 fresh()
@@ -144,7 +149,8 @@ fresh()
 app.press_osb(9)
 step(0.1)
 w = words()
-assert ship.warning_up and "SELF DESTRUCT SEQUENCE?" in w, "any button that always needs two presses gets the big warning"
+assert ship.warning_up and "SELF DESTRUCT SEQUENCE?" in [t.replace("\n", " ") for t in w], \
+    "any button that always needs two presses gets the big warning"
 step(0.5)
 app.press_osb(9)
 step(0.1)

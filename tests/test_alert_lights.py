@@ -51,7 +51,7 @@ app_mod.checks.telemetry_enabled = lambda: None          # (it never looks at Wi
 pages.keys.foreground_exe = lambda: "starcitizen.exe"
 app = app_mod.App(ARGS, cfg=copy.deepcopy(CFG), keys=KEYS)
 app.start()
-assert config.DEFAULTS["alert_lights"] == {"flash": 0}, "off unless you choose it"
+assert config.DEFAULTS["alert_lights"] == {"flash": 50}, "50% unless you choose something else"
 assert app.alert_flash == app.cfg["alert_lights"]["flash"], "your saved choice is used"
 app.alert_flash = app.cfg["alert_lights"]["flash"] = 0     # start from the default, whatever you've chosen
 
@@ -251,7 +251,7 @@ print("Test HIT and Test missile: the whole alert, with your settings, and they 
 # ================================================================ the screen backlight as a percentage
 app.backlight = 5
 tab = app.settings_state()
-assert [t for _, t in tab["backlight_levels"]] == ["11%", "22%", "33%", "44%", "56%", "67%", "78%", "89%", "100%"], tab
+assert [t for _, t in tab["backlight_levels"]] == ["1 (dimmest)", "2", "3", "4", "5", "6", "7", "8", "9 (brightest)"], tab
 assert [v for v, _ in tab["backlight_levels"]] == list(range(1, 10)) and tab["backlight"] == 5, "still the screen's own levels"
 commands.append("backlight:9")
 run(0.1)
@@ -265,5 +265,5 @@ tab = app.settings_state()
 assert [t for _, t in tab["backlight_levels"]] == ["10%", "20%", "30%", "37%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"], tab
 app.mfd_screen.backlight_max = 0
 assert app.settings_state()["backlight_levels"] == [], "until the screen has answered"
-print("screen backlight: each of the screen's levels as a percentage, up to 100%")
+print("screen backlight: each of the screen's own steps, 1 (dimmest) to 9; a screen with lots shows about every 10%")
 print("ALL OK")
