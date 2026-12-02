@@ -95,6 +95,20 @@ for style in styles.CHOICES["groups"]:
             assert not any(r.collidepoint(px) for px in rows_only), (style, key, "never over a label")
 print(f"every style ({len(styles.CHOICES['groups'])}) draws groups on the top and bottom rows too, only near their own buttons")
 
+# dividers on a row go in the middle of the space between two labels (MENU counts: it's always there)
+def label_x(n, label):
+    x = osb_edge_point(n, S, lay)[0]
+    half = ship.p.measure(label, app.cfg["osb"]["font_size"])[0] / 2
+    return x - half, x + half
+
+
+top = (label_x(8, "ACCEPT")[1] + label_x(9, "ATC")[0]) / 2
+bottom = (label_x(18, "MENU")[1] + label_x(17, "EJECT")[0]) / 2
+xs = {x for x, y in lit(draw("dividers", [g for g in GROUPS if point(ship.button_id(g[0]))[2] in "TB"]))}
+assert xs and all(min(abs(x - top), abs(x - bottom)) <= 2 for x in xs), (sorted(xs), top, bottom)
+assert any(abs(x - top) <= 2 for x in xs) and any(abs(x - bottom) <= 2 for x in xs), "one for each row's group"
+print("dividers on the top and bottom rows: in the middle of the space between two labels")
+
 # the line at the edge: as far in from the top and bottom as the sides' are from the left and right
 s = draw("edge_line", GROUPS)
 end = EDGE_LINE_PX
