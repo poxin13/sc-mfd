@@ -117,6 +117,10 @@ for preset in P.PRESETS:
     assert P.which_preset(b) == preset["id"], preset["id"]
 assert P.PRESET["eject"]["button"]["confirm"] is True
 start = P.starter()
+right = [P.STARTER.get(k) for k in ("11", "i9", "12", "i10", "13", "i11", "14", "i12", "15")]
+assert right == ["gear", "vtol", "dock", None, "headlights", None, "light_amp", "port_lock", "doors"], right
+assert ["13", "14"] in P.STARTER_GROUPS and not any({"i12", "15"} & set(g) for g in P.STARTER_GROUPS), \
+    "HDLT and LAMP joined, on big buttons like DOORS; PORT LOCK and DOORS not"
 assert len(start["buttons"]) == 24 and start["groups"] == P.STARTER_GROUPS
 assert not any(c for b in start["buttons"].values() for c in P.combos(b)), "a new panel has no keys"
 assert all("needs" in n["text"] for n in P.check(start)) and len(P.check(start)) == 23

@@ -65,6 +65,16 @@ DEFAULTS = {
         # While it isn't running, pressing any MFD button turns them on for this many minutes.
         "wake_min": 5,
     },
+    "alert_lights": {
+        # flash the button lights during a HIT or missile alert, at this brightness (percent): 0 = off,
+        # or 25, 50, 75 or 100. HIT blinks with the screen's border, and a missile fades with it.
+        "flash": 0,
+    },
+    "sounds": {
+        # a short sound when you press a button around the screen: "off", or one of the styles in sounds.py
+        "style": "off",
+        "volume": 50,
+    },
     # The picture comes on like an old CRT whenever the MFD turns on, and at Star Citizen's menu. The tray
     # icon's menu switches this too.
     "startup_animation": {

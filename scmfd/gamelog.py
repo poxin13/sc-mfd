@@ -129,6 +129,7 @@ class GameLogState:
         self.started_at = None      # time of the log's first line (epoch seconds)
         self.menu_at = None         # when the main menu first appeared (its loading screen closed)
         self.events = deque(maxlen=12)  # (epoch, text, color)
+        self.refuelled_at = None    # when Landing Services last finished refuelling (epoch seconds)
 
     def joined(self):
         """Joined a server: nothing is known about where you are yet."""
@@ -305,6 +306,8 @@ class GameLog:
     def _note(self, when, text):
         s = self._state
         t = text.lower()
+        if t == "refuel request complete":      # Landing Services (only the title is ever read, never what follows it)
+            s.refuelled_at = when
         if t.startswith("entering armistice"):
             s.armistice = True
         elif t.startswith("leaving armistice"):

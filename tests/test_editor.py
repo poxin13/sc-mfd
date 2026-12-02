@@ -308,8 +308,8 @@ def checks(editor, folder):
 
     # ---- trying buttons, and odd requests
     post("/api/show", {"situation": "flying"})
-    post("/api/press", {"button": "14", "down": True})
-    post("/api/press", {"button": "14", "down": False})
+    post("/api/press", {"button": "15", "down": True})
+    post("/api/press", {"button": "15", "down": False})
     time.sleep(0.3)
     sent = frame()[2]["sent"]
     assert (sent[0]["name"], sent[0]["what"], sent[0]["keys"]) == ("DOORS", "sends", "Right Alt + D"), sent
@@ -368,7 +368,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if "choices" in b:
             b["choices"] = ["f1", "f2", "f3"]
         elif not b.get("in_game"):
-            b["keys"] = {"14": "ralt+d"}.get(key, "n")
+            b["keys"] = {"15": "ralt+d"}.get(key, "n")
     P._write(folder / "original" / "ship.json", P.clean(panel))
     (folder / "config.json").write_text("{ not json", encoding="utf-8")        # it must still open
     editor = E.Editor(E.Session(P.Store(folder), *E.read_settings(folder)))

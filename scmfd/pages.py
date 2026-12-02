@@ -157,6 +157,7 @@ class MenuPage(Page):
                 app.quit()
             else:
                 self.exit_armed_until = app.t + 3.0
+                app.sound_result = "armed"
         elif n == 18 and app.prev_page:
             app.goto(app.prev_page)
 
@@ -545,6 +546,9 @@ class ShipPage(Page):
     RESET_AFTER_S = 1.0  # keep a stopwatch button down this long to reset it
     HOLD_AFTER_S = 0.5   # keep a "hold" button down this long and its keys are held down too
     ANNUN_ROWS = (("PWR", "WPN", "THR", "SHLD", "COOL"), ("RADR", "PROX", "HIT", "MISL"))  # QTM is on the HUD
+    # H-FUEL LOW: amber at 20% or less, red at 10% or less. It goes away above 23%, so it can't flicker at 20%, and it
+    # only shows once it's been low for 2 seconds.
+    FUEL_LOW, FUEL_VERY_LOW, FUEL_CLEAR, FUEL_WAIT_S = 0.20, 0.10, 0.23, 2.0
 
     def __init__(self, app):
         super().__init__(app)
@@ -556,6 +560,8 @@ class ShipPage(Page):
         self.hold = None                 # [button, when pressed, keys held yet?] of a "hold" button
         self.choosing = None             # [button, choice (0 = first), seconds left] while its menu is up
         self.switched_on = {}            # button -> when it last switched its system on
+        self.fuel_warning = None         # None, "minor" or "major": see _update_fuel()
+        self._fuel_ship, self._fuel_seen, self._fuel_low_since = None, False, None
         self.action_down = None          # [stopwatch button, when it was pressed]
         self.load()
 
@@ -787,12 +793,15 @@ class ShipPage(Page):
         if n in self.in_game:
             return  # Star Citizen reads this MFD button directly; the label flash is enough
         if n in self.unset:
+            self.app.sound_result = "refused"
             self._say(f"{name}\nNO KEY SET", "warn")
             return
         if parsed is None:
+            self.app.sound_result = "refused"
             self._say(f"{name}\nUNKNOWN KEY {combo.upper()}", "alert")
             return
         if not self._game_active():
+            self.app.sound_result = "refused"
             self._say("NOT SENT - GAME NOT ACTIVE", "warn")
             self.history.append((time.time(), f"NOT SENT: {name}", "warn"))
             self.armed = (None, -9.0)
@@ -806,18 +815,21 @@ class ShipPage(Page):
         if armed and confirm == "off" and on is False:
             # something else switched it off since the first press; sending now would turn it back on
             self.armed = (None, -9.0)
+            self.app.sound_result = "refused"
             self._say(f"{name} ALREADY OFF", "warn")
             return
         # "off" also asks when telemetry can't say whether it's on: better one press too many
         if confirm == "always" or (confirm == "off" and on is not False):
             if not armed:
                 self.armed = (n, self.app.t)
+                self.app.sound_result = "armed"
                 self._say(f"{name}{' OFF' if on else ''}? PRESS AGAIN", "prompt" if confirm == "off" else "alert",
                           self.CONFIRM_S)
                 return
             if self.app.t - first_press < self.CONFIRM_MIN_S:
                 return  # one press bouncing, not a deliberate second press
             self.armed = (None, -9.0)
+            self.app.sound_result = "confirm"      # the second press was accepted
             self.switched_on.pop(n, None)
         elif confirm == "off":
             self.switched_on[n] = self.app.t
@@ -873,7 +885,9 @@ class ShipPage(Page):
         name = f"{self.binds[n][2]} {i + 1}"
         if self._game_active():
             self._send(parsed, combo, name)
+            self._sound("confirm")          # your choice was sent
         else:       # you've switched to another window since opening the menu
+            self._sound("refused")
             self._say("NOT SENT - GAME NOT ACTIVE", "warn")
             self.history.append((time.time(), f"NOT SENT: {name}", "warn"))
 
@@ -905,6 +919,12 @@ class ShipPage(Page):
                 self.app.keys.release()
             self.hold = None
 
+    def _sound(self, kind):
+        """A button sound, if you've chosen them (see sounds.py)."""
+        sounds = getattr(self.app, "sounds", None)
+        if sounds is not None:
+            sounds.play(kind)
+
     def _say(self, text, color, secs=1.5):
         self.note = (text, color, self.app.t + secs)
         self.app.popup = None      # they share a spot, so the newest message replaces the last one
@@ -925,6 +945,27 @@ class ShipPage(Page):
         if self.app.t >= self._next_fg:
             self._next_fg = self.app.t + self.FG_CHECK_S
             self.fg_ok = self._game_active()
+        self._update_fuel()
+
+    def _update_fuel(self):
+        """H-FUEL LOW, from the game's own hydrogen reading. A ship that doesn't send one reads 0, so it only counts
+        once this ship has sent a real reading. (Quantum fuel is left out: the game doesn't send a usable value.)
+        The Warnings widget shows it."""
+        tel = self.app.tel
+        if tel.ship != self._fuel_ship:          # a different ship, or none
+            self._fuel_ship, self._fuel_seen, self._fuel_low_since, self.fuel_warning = tel.ship, False, None, None
+        h2 = tel.h2 if tel.live and tel.ship and isinstance(tel.h2, (int, float)) and math.isfinite(tel.h2) else None
+        if h2 is not None and h2 > 0:
+            self._fuel_seen = True
+        if h2 is None or not self._fuel_seen or h2 > self.FUEL_CLEAR or (h2 > self.FUEL_LOW and not self.fuel_warning):
+            self._fuel_low_since = None
+            if h2 is None or h2 > self.FUEL_CLEAR or not self._fuel_seen:
+                self.fuel_warning = None
+            return
+        if self._fuel_low_since is None:
+            self._fuel_low_since = self.app.t
+        if self.fuel_warning or self.app.t - self._fuel_low_since >= self.FUEL_WAIT_S:
+            self.fuel_warning = "major" if h2 <= self.FUEL_VERY_LOW else "minor"
 
     GROUP_LEVEL = 0.7    # brightness of the group lines, compared with the dim color
 

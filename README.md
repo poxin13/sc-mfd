@@ -71,7 +71,7 @@ second and a half. Most widgets can be small, normal or large.
 | Widget | What it shows | Settings |
 |---|---|---|
 | **Ship name** | The ship you're flying | |
-| **Warnings** (middle only) | Cautions, systems that are off, and flight assists that aren't how you usually have them. It uses any spare room. | Which assists are usually on |
+| **Warnings** (middle only) | Cautions, systems that are off, low hydrogen, and flight assists that aren't how you usually have them. It uses any spare room. | Which assists are usually on |
 | **Caution lights**, **Power**, **Flight modes** | All of them, not just problems | |
 | **Flight data** | Speed, vertical speed and G | Which to show |
 | **Heading** | Your heading on a moving scale | |
@@ -94,6 +94,9 @@ second and a half. Most widgets can be small, normal or large.
   Pilot, copilot and crew seats, and seats it doesn't give a role for, are unchanged. The Caution lights, Power and
   Flight modes widgets always show everything. `scmfd.log` has a `crew role` line each time you sit in a different
   kind of seat.
+- **H-FUEL LOW** shows in the Warnings widget when your hydrogen is at 20% or less (amber), or 10% or less (red), from
+  the game's own reading. It shows once it's been low for 2 seconds, and goes away above 23%, so it can't flicker. A
+  ship that doesn't send a reading never shows it, and neither does a gunner's seat.
 - **Ship widgets only show while you're in a ship.** The game doesn't send usable altitude or quantum fuel, so there are
   no widgets for those.
 - **Shade the part my joystick hides** helps you decide what to put there. It only shows in the editor.
@@ -128,6 +131,25 @@ The MFD shows exactly what the preview shows, including GEAR and VTOL moving. It
 
 When you **save**, the MFD uses your new version straight away, even in game. Changes to other panels never interrupt
 the one that's showing. If a panel can't be read, the MFD keeps the version it has.
+
+## Sounds, alert lights and messages
+
+These came from your original app, and work the same way. The first three are in the tray menu.
+
+- **Button sounds:** off (unless you choose one), or one of five short, military-style sounds, and its volume. Each
+  press of a button around the screen makes one sound. Two rising means it's waiting for a second press (EJECT, turning
+  a system off, EXIT in MENU). Two quick, high ones mean the MFD accepted it: that second press, or the turret menu
+  sending your choice. Two lower, falling ones mean nothing was sent (the game isn't the active window, or the button
+  has no key that works). **Play them all** plays the four. Nothing else ever makes a sound: not alerts, the knob,
+  rockers or switches. If the sound device doesn't work, the buttons still do, and the menu says so.
+- **Flash button lights on HIT and missile:** off (unless you choose it), or 25, 50, 75 or 100%. HIT blinks with the
+  screen's border, and a missile fades in and out with it until the warning ends or you press MISL CLR. Choosing a
+  level shows you both. **Test HIT** and **Test missile** show a whole alert, border too, and turn the MFD on first.
+  The lights don't flash while the MFD is off, and the screen's own brightness never changes.
+- **Screen backlight** shows each of the screen's levels as a percentage.
+- **REFUEL COMPLETE** pops up for 4 seconds when Landing Services has finished refuelling, from the game's own
+  notification in Game.log. The game doesn't say which fuel, so one message covers both. Only the notification's title
+  is read. There's no message for missiles or ammo, and no quantum fuel warning, because the game doesn't send those.
 
 ## Try it on your MFD
 
@@ -199,6 +221,7 @@ scmfd/
   presets.json  the presets
   styles.py     the style choices
   trial.py      finds the original app while you're trying this version
+  sounds.py     the optional button sounds, made in code (there are no sound files)
   web/          the page
   (the rest)    the MFD app
 switch.ps1      switches between this version and the original
@@ -209,6 +232,8 @@ tests/          run each with python
   test_editor_panels.py    the editor with several panels, and changes made on the MFD at the same time
   test_widgets.py   widgets never draw outside their own space, and the stopwatch never sends anything
   test_crew.py      no pilot warnings in a gunner's seat
+  test_sounds.py, test_alert_lights.py, test_fuel.py    button sounds, flashing the button lights and the
+                    backlight as a %, and H-FUEL LOW and REFUEL COMPLETE (from the original app)
   test_mirror.py    Show on MFD, saved panels, the tray menu, and running one app at a time
   test_start.py     starts the whole app, and uses Show on MFD with the real editor
   test_switch.py    switching, with stand-ins for both apps (takes about 2 minutes)

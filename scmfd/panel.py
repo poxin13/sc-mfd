@@ -60,9 +60,9 @@ MAX_SETS, MAX_SET_NAME = 40, 24      # your own color sets
 STARTER = {
     "1": "weapons_up", "i1": "weapons", "2": "weapons_down", "i2": "thrusters_up", "3": "thrusters", "i3": "thrusters_down",
     "4": "shields_up", "i4": "shields", "5": "shields_down", "6": "flight_ready", "7": "power_all", "9": "accept",
-    "10": "atc", "11": "gear", "i9": "vtol", "12": "dock", "i10": "light_amp", "13": "headlights", "14": "doors",
-    "15": "port_lock", "16": "repair", "17": "eject", "19": "stagger", "20": "turrets"}
-STARTER_GROUPS = [["1", "2"], ["i2", "i3"], ["4", "5"], ["11", "12"], ["i10", "13"]]
+    "10": "atc", "11": "gear", "i9": "vtol", "12": "dock", "13": "headlights", "14": "light_amp", "i12": "port_lock",
+    "15": "doors", "16": "repair", "17": "eject", "19": "stagger", "20": "turrets"}
+STARTER_GROUPS = [["1", "2"], ["i2", "i3"], ["4", "5"], ["11", "12"], ["13", "14"]]
 
 
 class PanelError(ValueError):

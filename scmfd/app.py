@@ -32,6 +32,7 @@ from .render import (BASE, BLACK_MARK_PX, EDGE_LINE_PX, MARK_PX, Painter, apply_
                      osb_edge_point, osb_hit)
 from .screen import Screen, find_screen  # noqa: E402
 from .sctelemetry import GameTelemetry  # noqa: E402
+from .sounds import STYLES as SOUND_STYLES, VOLUMES as SOUND_VOLUMES, ButtonSounds  # noqa: E402
 from .telemetry import LiveTelemetry  # noqa: E402
 from .tray import SEPARATOR, Item, Tray  # noqa: E402
 from .wizard import MapWizard  # noqa: E402
@@ -56,6 +57,11 @@ GLOW_MAX, GLOW_STEP = 1.6, 0.2  # CONT rocker range for the phosphor glow
 LIGHT_STEP, LIGHT_HOLD_S, LIGHT_REPEAT_S = 10, 0.5, 0.15
 # choices in the tray icon's menu (percent, then minutes)
 LIGHT_CHOICES, OFF_AFTER_CHOICES, WAKE_CHOICES = (0, 10, 25, 50, 75, 100), (1, 5, 10, 15, 30, 60), (1, 5, 10, 15, 30)
+FLASH_CHOICES = (25, 50, 75, 100)     # how bright the button lights flash during an alert, if you've chosen that
+FADE_STEPS_HZ = 20                    # the missile fade changes the lights at most this often (each is a USB command)
+REFUEL_NEWS_S = 60                    # REFUEL COMPLETE only for one this recent, not old ones already in Game.log
+SOUND_DEMO = (("press", 0.0), ("armed", 0.7), ("confirm", 1.5), ("refused", 2.3))      # Play them all
+FLASH_PREVIEW_S = (1.5, 2.5)          # choosing a brightness shows it: HIT's blink, then the missile fade
 # Alert frames around the edge of every page
 # frame, from the screen edge inward: (offset, thickness, brightness) at 768 px. A solid band, then
 # gap/line/gap/line on black, each line dimmer: a retro stepped fade, 20 px in total.
@@ -153,6 +159,9 @@ class App:
                                 wake_min=_whole(pcfg.get("wake_min"), 5, 1, 1440),
                                 now=self.clock(), awake=not self.background)
         self.lights = _whole(st.get("lights"), 50, 0, 100)           # button lights, percent
+        flash = self.cfg["alert_lights"].get("flash")
+        self.alert_flash = flash if flash in FLASH_CHOICES and type(flash) is int else 0     # percent, 0 = off
+        self._flash_preview_at = -99.0
         # the screen's own backlight, if you've set it from the tray menu (None = leave it alone)
         self.backlight = None if st.get("backlight") is None else _whole(st["backlight"], None, 1, 100)
         self.game_watch = self.mfd_screen = self.mfd_lights = self.tray = None
@@ -195,6 +204,11 @@ class App:
             hold_ms=int(self.cfg["sc_keys"].get("hold_ms", 60)),
             max_hold_s=float(self.cfg["sc_keys"].get("max_hold_s", 2.0)))
         self.held = set()     # MFD buttons physically down right now, e.g. "osb4" or "inner2"
+        scfg = self.cfg["sounds"]
+        self.sounds = ButtonSounds("off" if args.snapshot else scfg.get("style"), scfg.get("volume"))
+        self.sound_result = None      # set while a press is handled: "armed", "confirm" or "refused" instead of the usual sound
+        self._sound_demo = []         # Play them all: [(when, sound), ...]
+        self._refuel_seen = None      # the last REFUEL COMPLETE that was checked
         hcfg = self.cfg["hangar"]
         self.hangar = HangarStatus(refresh_hours=hcfg.get("refresh_hours", 6),
                                    network=not args.snapshot) if hcfg.get("enabled", True) else None
@@ -227,6 +241,7 @@ class App:
             self.goto("MAP")
         else:
             self.go_home()
+        self.sounds.prepare()
 
     def open_display(self):
         if self.args.snapshot:
@@ -446,10 +461,34 @@ class App:
         elif (turned_on or game_started) and self.cfg["startup_animation"].get("enabled", True):
             self.play_startup("Star Citizen is ready" if game_started else "turned on")
         self.mfd_screen.set(on, self.backlight)
-        self.mfd_lights.set(percent_to_level(self.lights) if on else 0)
+        self.mfd_lights.set(self._light_level(on))
         if self.t >= self._next_tray:
             self._next_tray = self.t + 0.5
             self.tray.show(f"SC MFD - {self._status()}", self.tray_menu(), on)
+
+    def _light_level(self, on):
+        """The button lights' level: your usual one, or flashing with a HIT or missile alert if you've chosen that.
+        HIT blinks exactly like the screen's border, and a missile fades like it. Off when the MFD is off."""
+        if not on:
+            return 0
+        if self.alert_flash:
+            bright, since = percent_to_level(self.alert_flash), self.t - self._flash_preview_at
+            hit_preview, fade_preview = since < FLASH_PREVIEW_S[0], since < sum(FLASH_PREVIEW_S)
+            if self.t < self.hit_until or hit_preview:
+                return bright if self._hit_blink_on() else 0
+            if self.misl_alert or fade_preview:
+                # in steps, so the lights aren't told something new every frame
+                return round(bright * self._missile_fade(math.floor(self.t * FADE_STEPS_HZ) / FADE_STEPS_HZ))
+        return percent_to_level(self.lights)
+
+    def _hit_blink_on(self):
+        """HIT's border blinks four times a second: is it on now?"""
+        return (self.t * 4.0) % 1 < 0.6
+
+    @staticmethod
+    def _missile_fade(t):
+        """How bright the missile border is at time t, from 0.35 to 1: it fades in and out about once a second."""
+        return 0.35 + 0.65 * (0.5 + 0.5 * math.sin(t * 2 * math.pi * 1.2))
 
     # ---- saved panels and Show on MFD ------------------------------------------------
     def go_home(self):
@@ -664,7 +703,9 @@ class App:
         rules, screen = self.power, self.mfd_screen
         backlight = screen.backlight if self.backlight is None else self.backlight
         top = screen.backlight_max or 0
-        levels = choices("backlight", range(1, top + 1), backlight, lambda v: f"{v} of {top}") if top else ()
+        # each of the screen's own levels, as a percentage (with lots of levels, about every 10%)
+        steps = range(1, top + 1) if top <= 12 else sorted({max(1, round(top * p / 100)) for p in range(10, 101, 10)})
+        levels = choices("backlight", steps, backlight, lambda v: f"{round(v * 100 / top)}%") if top else ()
         return (
             Item(self._status(), enabled=False),
             SEPARATOR,
@@ -674,12 +715,27 @@ class App:
             Item("Automatic (follow Star Citizen)", "auto", checked=rules.auto),
             SEPARATOR,
             Item("Screen backlight", enabled=bool(levels), items=levels),
+            Item("Flash button lights on HIT and missile", items=(
+                Item("Off", "flash:0", checked=not self.alert_flash),
+                *(Item(f"Flash at {v}%", f"flash:{v}", checked=v == self.alert_flash) for v in FLASH_CHOICES),
+                SEPARATOR,
+                # what a real alert looks like with these settings: the border, and the lights if they flash
+                Item("Test HIT", "alert-test:hit"),
+                Item("Test missile (MISL CLR stops it)", "alert-test:missile"))),
             Item("Button lights", items=choices("lights", LIGHT_CHOICES, self.lights,
                                                 lambda v: f"{v}%" if v else "Off")),
             Item("Startup animation", items=(
                 Item("Play at turn-on and when Star Citizen starts", "animation",
                      checked=bool(self.cfg["startup_animation"].get("enabled", True))),
                 Item("Play it now", "play-animation"))),
+            Item("Button sounds", items=(
+                *(Item(name, f"sound:{style}", checked=style == self.sounds.style) for style, name in SOUND_STYLES.items()),
+                SEPARATOR,
+                *(Item(f"Volume {v}%", f"sound-volume:{v}", checked=v == self.sounds.volume, enabled=self.sounds.style != "off")
+                  for v in SOUND_VOLUMES),
+                SEPARATOR,
+                Item("Play them all (press, waiting, confirm, nothing sent)", "sound-demo", enabled=self.sounds.style != "off"),
+                *((SEPARATOR, Item("No sound: check the PC's sound device", enabled=False)) if self.sounds.problem else ()))),
             SEPARATOR,
             Item("After Star Citizen closes, turn off in", enabled=rules.auto,
                  items=choices("off_after", OFF_AFTER_CHOICES, rules.off_after_min, minutes)),
@@ -719,6 +775,18 @@ class App:
         elif name == "lights":
             self.lights = int(value)
             self.mark_dirty()
+        elif name == "flash":
+            flash = int(value) if value.isdigit() else -1
+            if flash == 0 or flash in FLASH_CHOICES:
+                self.alert_flash = flash
+                self.cfg["alert_lights"]["flash"] = flash
+                save_config(self.cfg)
+                if flash:
+                    self._flash_preview_at = self.t      # so you can see it
+        elif name == "alert-test" and value in ("hit", "missile"):
+            if not self.power.on and not self.power.button(now):
+                self.power.set(True, now)        # (so you can see it)
+            self.preview_alert(value)
         elif name == "animation":
             settings = self.cfg["startup_animation"]
             settings["enabled"] = not settings.get("enabled", True)
@@ -727,6 +795,16 @@ class App:
             if not self.power.on and not self.power.button(now):
                 self.power.set(True, now)
             self.play_startup()
+        elif name == "sound-demo":
+            self._sound_demo = [(self.t + at, kind) for kind, at in SOUND_DEMO]
+        elif name in ("sound", "sound-volume"):
+            if name == "sound":
+                self.sounds.set(style=value)
+            else:
+                self.sounds.set(volume=int(value) if value.isdigit() else None)
+            self.cfg["sounds"].update(style=self.sounds.style, volume=self.sounds.volume)
+            save_config(self.cfg)
+            self.sounds.play("press")          # so you can hear it
         elif name == "startup" and not self.original:
             threading.Thread(target=self._toggle_startup, name="startup", daemon=True).start()
         elif name == "restart":
@@ -825,6 +903,7 @@ class App:
         self.inner_flash = (i, self.t)
         if misl:
             self.misl_ignored = True
+            self.misl_preview_until = -1.0      # a test ends now, so a real missile warning straight after it still shows
             return
         self.page.on_inner(i)
 
@@ -840,6 +919,19 @@ class App:
         if not misl:
             self.misl_ignored = False   # cleared warnings re-arm once the game drops them
         self.misl_alert = misl and not self.misl_ignored
+
+    def _update_news(self):
+        """Play them all, one sound after another, and REFUEL COMPLETE from Game.log."""
+        while self._sound_demo and self.t >= self._sound_demo[0][0]:
+            self.sounds.play(self._sound_demo.pop(0)[1])
+        if self.gamelog is None:
+            return
+        done = getattr(self.gamelog.state(), "refuelled_at", None)
+        if done is not None and done != self._refuel_seen:
+            self._refuel_seen = done
+            if time.time() - done < REFUEL_NEWS_S:
+                log.info("Landing Services finished refuelling")
+                self.popup_text("REFUEL COMPLETE", 4.0)
 
     def preview_alert(self, kind):
         """TEST page buttons: show an alert without being shot at."""
@@ -890,6 +982,17 @@ class App:
             self.on_click(ev.pos)
 
     def on_input(self, e):
+        """Something from the MFD. Pressing a button around the screen makes a sound, if you've chosen one: a
+        different one if it's waiting for a second press, or if nothing was sent. Nothing else makes a sound."""
+        page = self.page
+        sound = (e[0] == "button" and e[2] and page is not None and not page.exclusive
+                 and (self.hw.button_action(e[1]) or "").startswith(("osb", "inner")))
+        self.sound_result = None
+        self._handle_input(e)
+        if sound:
+            self.sounds.play(self.sound_result or "press")      # after any keys have been sent
+
+    def _handle_input(self, e):
         kind = e[0]
         if kind in ("connected", "disconnected"):
             self.held.clear()
@@ -1089,6 +1192,9 @@ class App:
         self.tel.update(dt)
         self.page.update(dt)
         self._update_alerts()
+        self._update_news()
+        if self.mfd_lights is not None and self._mfd_was_on is not None:
+            self.mfd_lights.set(self._light_level(self._mfd_was_on))     # with this frame's alerts, like the border
         if self.crt.active:
             self.crt.update(dt, self.mfd_screen is None or self.mfd_screen.lit)
             if not self.crt.active:
@@ -1377,9 +1483,9 @@ class App:
         screen, no flash of the whole display."""
         if self.t < self.hit_until:
             # black between flashes, so the button ticks underneath don't blink as well
-            return self.paint.color("alert") if (self.t * 4.0) % 1 < 0.6 else (0, 0, 0)
+            return self.paint.color("alert") if self._hit_blink_on() else (0, 0, 0)
         if self.misl_alert:
-            k = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(self.t * 2 * math.pi * 1.2))
+            k = self._missile_fade(self.t)
             r, g, b = self.paint.color("missile")
             return int(r * k), int(g * k), int(b * k)
         return None
@@ -1447,6 +1553,7 @@ class App:
                 self.mfd_screen.close(timeout=1.0)
         if self.tray is not None:
             self.tray.close()
+        self.sounds.close()
         pygame.quit()
 
 

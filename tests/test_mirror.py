@@ -143,9 +143,9 @@ def together():
     assert not preview.sent and not preview.down
     editor.call(preview.show, "flying")
     editor.call(editor.session.set_mode, {"mode": "try"})
-    mirror.button("14", True)
-    assert wait(lambda: preview.down == {} or "14" in preview.down) and wait(lambda: len(preview.sent) == 1)
-    mirror.button("14", False)
+    mirror.button("15", True)
+    assert wait(lambda: preview.down == {} or "15" in preview.down) and wait(lambda: len(preview.sent) == 1)
+    mirror.button("15", False)
     assert wait(lambda: not preview.down) and preview.sent[0]["name"] == "DOORS" and editor.session.picked == [2, "18"]
     for junk in (("99", True), ("x", True), ("", True)):
         mirror.button(*junk)
