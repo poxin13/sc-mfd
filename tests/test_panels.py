@@ -23,6 +23,13 @@ def never(*args, **kwargs):
 
 
 keys._key_event = keys.KeySender.__init__ = never
+
+
+def no_hardware(*args, **kwargs):
+    raise SystemExit("FAILED: tried to use the real MFD's screen, lights, tray or game watcher")
+
+
+A.Screen = A.Lights = A.Tray = A.GameWatch = A.find_screen = no_hardware
 logging.getLogger("scmfd").setLevel(logging.ERROR + 1)
 states = []
 A.save_config = pages.save_config = lambda cfg: None
@@ -84,9 +91,10 @@ BUTTONS = {**{str(n): f"osb{n}" for n in range(1, 21)}, **{str(20 + n): f"inner{
 def start(**options):
     cfg = config._merge(config.DEFAULTS, {"gamelog": {"enabled": False}, "telemetry": {"enabled": False}, "hangar": {"enabled": False},
                                           "controls": {"mapped": True, "buttons": BUTTONS}})
-    a = A.App(types.SimpleNamespace(snapshot=None, window=False, map=False, list=False, verbose=False, editor=True), cfg=cfg,
+    a = A.App(types.SimpleNamespace(snapshot=None, window=True, map=False, list=False, verbose=False, editor=True), cfg=cfg,
               keys=Keys(), store=store, **options)
     a.start()
+    assert not a.hardware and a.mfd_screen is None and a.mfd_lights is None and a.tray is None, "never the real MFD"
     a.book.EVERY_S = 0.0           # it always looks for changes here
     a.check_monitor, a.stopwatch = lambda: None, A.Stopwatch(clock=lambda: a.t)
     a.tel.update = lambda dt: None
