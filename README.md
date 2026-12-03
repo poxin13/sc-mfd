@@ -345,7 +345,7 @@ is red and sudden, and a missile warning is orange and keeps going. You choose a
 - **Clock:** the time in the corner of the MFD is this PC's own clock, in 12 hours (`9:55 PM`, the usual one) or 24
   (`21:55`). The editor's preview follows it.
 - **EJECT:** the first press shows a big warning that nothing covers, until you press again or it times out.
-- **REFUEL COMPLETE** pops up for 8 seconds when Landing Services has finished refuelling, from the game's own
+- **REFUEL COMPLETE** pops up for 5 seconds when Landing Services has finished refuelling, from the game's own
   notification in Game.log. The game doesn't say which fuel, so one message covers both. Only the notification's title
   is read. There's no message for missiles or ammo, and no quantum fuel warning, because the game doesn't send those
   (its quantum fuel reading stays at zero).

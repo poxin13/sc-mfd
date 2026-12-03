@@ -113,6 +113,47 @@ sit.update(t, 8.0)
 assert sit.update(t, 8.0 + LATER) == [] and sit.now.where == "other", "after the game stopped saying, it isn't a change"
 print("following the game: a new situation counts after a moment, and only real changes are changes")
 
+# sitting down, as the game said it in a Paladin on 2026-12-02: which seat with its first word, nothing for an
+# instant, then the seat again. It counts as soon as it can, and the gap doesn't start the wait over.
+QUICK = SIT.SIT_SETTLE_S + 0.01
+assert 0.1 <= SIT.SIT_SETTLE_S < SIT.SETTLE_S
+t, sit = Tel(), SIT.Situation()
+t.locomotion, t.ship = "ON_FOOT", None
+sit.update(t, 0.0)
+sit.update(t, 1.0)
+assert sit.now == SIT.Now("foot", None, None)
+t.locomotion, t.ship, t.crew_role = "SEATED", "ANVIL PALADIN", "PILOT"
+assert sit.update(t, 10.0) == []
+t.crew_role = "UNSPECIFIED"
+assert sit.update(t, 10.08) == [] and sit.update(t, 10.12) == []
+t.crew_role = "PILOT"
+assert sit.update(t, 10.14) == []
+assert sit.update(t, 10.0 + QUICK) == [("sit", "ANVIL PALADIN", "PILOT")], "0.15 s after the game's first word, not 0.6"
+assert sit.update(t, 11.0) == [] and sit.now.role == "PILOT"
+# a seat the game doesn't name straight away: the full moment, as before, and then it sits without one
+t.locomotion, t.ship = "ON_FOOT", None
+sit.update(t, 20.0)
+sit.update(t, 21.0)
+t.locomotion, t.ship, t.crew_role = "SEATED", "ARGO MOLE", "UNSPECIFIED"
+assert sit.update(t, 30.0) == [] and sit.update(t, 30.0 + QUICK) == [], "which seat may still be coming"
+assert sit.update(t, 30.0 + LATER) == [("sit", "ARGO MOLE", None)]
+t.crew_role = "GUNNER"
+assert sit.update(t, 31.0) == [] and sit.update(t, 31.0 + LATER) == [] and sit.now.role == "GUNNER", "the seat arriving late isn't sitting down again"
+# the seat really going away (a seat with no job): after the usual moment
+t.crew_role = "UNSPECIFIED"
+assert sit.update(t, 40.0) == [] and sit.now.role == "GUNNER", "held for an instant"
+sit.update(t, 40.0 + LATER)
+assert sit.update(t, 40.0 + 2 * LATER) == [] and sit.now.role is None, "but not for good"
+# a moment on foot while changing seats still doesn't count, however quick sitting down is
+t.crew_role = "PILOT"
+sit.update(t, 50.0)
+sit.update(t, 50.0 + LATER)
+t.locomotion, t.ship = "ON_FOOT", None
+assert sit.update(t, 60.0) == []
+t.locomotion, t.ship = "SEATED", "ARGO MOLE"
+assert sit.update(t, 60.1) == [] and sit.update(t, 60.1 + QUICK) == [] and sit.update(t, 60.1 + LATER) == [] and sit.now.where == "seat"
+print("sitting down: counts 0.15 s after the game names the seat, a dropped seat doesn't restart it, and nothing else is quicker")
+
 # ---- a library in a temporary folder: SHIP, ON FOOT, MINING and GUNNER on position 1
 tmp = tempfile.TemporaryDirectory()
 folder = pathlib.Path(tmp.name) / "my setup"

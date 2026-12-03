@@ -200,21 +200,26 @@ fresh(None, "ON_FOOT")
 seat()
 step(0.1)
 assert app.fx.link is None, "not until it's settled: the game may not have said which seat yet"
-settle()
+waited = 0.1
+while app.fx.link is None and waited < 1.0:        # (it has said which seat, so it's sooner than the usual moment)
+    step(0.02)
+    waited += 0.02
+assert waited <= SIT.SIT_SETTLE_S + 0.06, ("sitting down counts as soon as the game has named the seat", waited)
 assert app.fx.link is not None and app.fx.link[0] == "up", "you sat down"
 kind, (title, name, _), _ = app.popup
 assert kind == "link" and title == "DATA LINK · PILOT" and name == "RSI ZEUS CL", app.popup
 assert any("data link with RSI ZEUS CL (PILOT)" in line for line in said.lines), said.lines
+assert app.fx.label_k(1, 0.1) == FX.LINK_DARK and app.fx.label_k(1, 0.9) == FX.LINK_DARK, "the buttons start dark"
+assert app._light_level(True) < (LOW + USUAL) / 2, "and so do the lights"
+step(0.15)
 w = words()
 assert "DATA LINK · PILOT" in w and w.count("RSI ZEUS CL") == 1 and \
     any(t and t != "RSI ZEUS CL" and "RSI ZEUS CL".startswith(t) for t in w), \
     ("the ship's name types itself out (it's also at the top of the page)", w)
-assert app.fx.label_k(1, 0.1) == FX.LINK_DARK and app.fx.label_k(1, 0.9) == FX.LINK_DARK, "the buttons start dark"
-assert app._light_level(True) < (LOW + USUAL) / 2, "and so do the lights"
-step(FX.LINK_UP_S / 2)
+step(FX.LINK_UP_S / 2 - 0.15)
 assert app.fx.label_k(1, 0.05) == 0 and app.fx.label_k(1, 0.95) == FX.LINK_DARK, "the top first, then the bottom"
 levels = [app._light_level(True)]
-for _ in range(20):
+for _ in range(28):
     step(FX.LINK_UP_S / 30)
     levels.append(app._light_level(True))
 assert levels == sorted(levels) and levels[-1] == USUAL, ("the lights come up, and never down", levels)

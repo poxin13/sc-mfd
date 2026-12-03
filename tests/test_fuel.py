@@ -143,7 +143,7 @@ fly(0.9, 1.0)
 assert popups == [], "one from an hour ago, already in the log when the app started: nothing"
 gl.feed(line(time.time() - 2, "Refuel Request Complete"))
 fly(0.9, 0.2)
-assert popups == [("REFUEL COMPLETE", app_mod.REFUEL_POPUP_S)] and app_mod.REFUEL_POPUP_S >= 6, ("it stays up long enough to notice", popups)
+assert popups == [("REFUEL COMPLETE", 5.0)] and app_mod.REFUEL_POPUP_S == 5.0, popups
 fly(0.9, 2.0)
 assert len(popups) == 1, "only once"
 for title in ("Refuel Request Accepted", "Repair Request Complete", "Restock Request Complete", "Refuel Request Completed Elsewhere"):

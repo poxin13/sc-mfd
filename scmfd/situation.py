@@ -2,8 +2,11 @@
 whether that ship's power is on. The effects and the panels that change by themselves both follow this, so they never
 disagree.
 
-A new situation only counts once it has lasted SETTLE_S. Sitting down, the game says you're seated a moment before it
-says which seat; it says you're on foot for a moment as you change seats.
+A new situation only counts once it has lasted SETTLE_S: the game says you're on foot for a moment as you change
+seats, and on some ships it says you're seated a moment before it says which seat. Sitting down is quicker when
+there's nothing to wait for: once the game has said which seat, it counts after SIT_SETTLE_S. The game also drops
+which seat for an instant just after you sit (seen in a Paladin on 2026-12-02: PILOT, nothing for 0.07 s, PILOT again),
+and that doesn't start the wait over. The game says nothing before you're seated, so this is as early as it can be.
 
 The panels that change by themselves use situation keys, one panel for each, on each switch position:
     foot                    on foot or in EVA
@@ -18,6 +21,7 @@ import re
 from typing import NamedTuple
 
 SETTLE_S = 0.35
+SIT_SETTLE_S = 0.15                 # sitting down, when the game has already said which seat
 ROLES = ("PILOT", "GUNNER")         # the kinds of seat a panel can be for (the game also says CREW and UNSPECIFIED)
 MAX_SHIP_NAME = 30                  # letters in each name
 MAX_SHIPS_IN_RULE = 6               # names in one rule
@@ -52,18 +56,26 @@ class Situation:
         self.now = None           # the situation that counts, or None while the game isn't saying
         self._seen, self._since = None, 0.0
         self._power = None
+        self._seat = (None, None, 0.0)      # the last seat the game named: (ship, which seat, when)
 
     def update(self, tel, t):
         """Follow the game. Returns what changed, as a list of ("sit", ship, role), ("stand", ship) and
         ("power", on, ship)."""
         seen = read(tel)
+        if seen is not None and seen.where == "seat":
+            ship, role, when = self._seat
+            if seen.role is not None:
+                self._seat = (seen.ship, seen.role, t)
+            elif ship == seen.ship and t - when < SETTLE_S:
+                seen = seen._replace(role=role)       # dropped for an instant: it's still that seat
         if seen != self._seen:
             self._seen, self._since = seen, t
         changes = []
         if seen is None:
             self.now, self._power = None, None
             return changes
-        if seen != self.now and t - self._since >= SETTLE_S:
+        sitting = seen.where == "seat" and seen.role is not None and self.now is not None and self.now.where != "seat"
+        if seen != self.now and t - self._since >= (SIT_SETTLE_S if sitting else SETTLE_S):
             was, self.now = self.now, seen
             if was is not None and seen.where == "seat" and (was.where != "seat" or was.ship != seen.ship):
                 changes.append(("sit", seen.ship, seen.role))
