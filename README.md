@@ -5,6 +5,10 @@ buttons around the screen press your keybinds, and the screen shows what's worth
 that are off, gear and VTOL, hits and missile locks, where you are. You lay the panels out yourself in a browser
 editor with a live preview.
 
+<p align="center">
+  <img src="docs/demo.gif" width="420" alt="The MFD's screen powering on, linking to a ship as you sit down, showing the landing gear moving, a second press to switch weapons off, the remote turret menu, a hit, a missile lock, and powering down">
+</p>
+
 This is an unofficial project. It isn't connected to Cloud Imperium Games, Roberts Space Industries or WINCTRL.
 
 ## What you need
