@@ -29,6 +29,22 @@ IFCS = [("ifcs_coupled", "CPLD"), ("ifcs_esp", "ESP"), ("ifcs_g_safe", "GSAFE"),
         ("ifcs_speed_limiter", "LIMIT"), ("ifcs_proximity_assist", "PROX")]
 
 
+def flying_itself(limiter_enabled, limiter_active, esp_active, quantum_light):
+    """(the game has taken over the flight assists, it's for a quantum jump), from what it reports.
+
+    The game doesn't report quantum travel, or docking. But when it flies the ship itself it switches ESP off and the
+    speed limiter on, although the limiter isn't enabled, and changes both back afterwards. It does that about 4 s
+    before a quantum jump and until you arrive (two jumps in a Zeus CL on 2026-11-30, three in a Paladin on
+    2026-12-02), and also while it docks the ship for you (a Paladin on 2026-12-02, twice). Checking both assists
+    means that changing just one of them yourself doesn't look like either.
+
+    What tells them apart is the quantum drive's light: every jump had it lit (NAV mode), and the docking had it OFF
+    (SCM mode). So it's only a jump when that light isn't OFF. A light that says nothing still counts as a jump, as
+    it always did: missing a jump would show the thrusters' warning for the whole trip."""
+    taken_over = bool(limiter_active and not limiter_enabled and not esp_active)
+    return taken_over, taken_over and quantum_light != "OFF"
+
+
 MOVING_PARTS = ("gear", "vtol", "transform")       # each is RETRACTED, DEPLOYING, DEPLOYED or RETRACTING
 
 
@@ -76,6 +92,8 @@ class ShipData:
         self.doors_locked = self.doors_open = None      # None = the game hasn't said
         self.staggered_fire = None
         self.quantum = False           # in quantum travel, or just about to jump
+        self.taken_over = False        # the game is flying the ship itself, and has changed the flight assists to do it:
+        #                                a quantum jump, or docking. They aren't your settings then, so nothing warns
         self.nav = False               # in NAV mode, when the game turns the shields off
         self.power = {}                # label -> bool
         self.annun = {}                # label -> NOMINAL / OFF / MINOR_ON / MINOR_FLASHING / MAJOR_...
@@ -206,6 +224,7 @@ class LiveTelemetry(ShipData):
         self._role_logged = None     # ... and crew role
         self._nav_left = 0.0         # seconds left to count as being in NAV mode
         self._jump_left = 0.0        # ... and in a jump
+        self._taken_left = 0.0       # ... and with the game flying the ship itself
         self.update(0.0)
 
     def update(self, dt):
@@ -214,7 +233,7 @@ class LiveTelemetry(ShipData):
         if g is None or not g.live:
             self.__dict__.update({k: v for k, v in self.sim.__dict__.items() if k != "t"})
             self.source, self.live = "SIM", False
-            self._nav_left = self._jump_left = 0.0
+            self._nav_left = self._jump_left = self._taken_left = 0.0
             return
         self.source, self.live = "TLM", True
         fresh = ShipData()
@@ -271,16 +290,14 @@ class LiveTelemetry(ShipData):
                 fresh.transform = _moving_part(fl.state, "transformation")
                 fresh.light_amp = fl.settings.flight_light_amplification
                 fresh.ifcs = {label: getattr(fl.settings, f).active for f, label in IFCS}
-                # The game doesn't report quantum travel itself. But about 4 s before each jump it switches
-                # ESP off and the limiter on, although the limiter isn't enabled, and changes both back
-                # when you arrive (two jumps recorded in a Zeus CL on 2026-11-30). Checking both means
-                # that changing just one of them yourself doesn't look like a jump.
-                limiter = fl.settings.ifcs_speed_limiter
-                fresh.quantum = limiter.active and not limiter.enabled and not fl.settings.ifcs_esp.active
             if st.HasField("power"):
                 fresh.power = {label: getattr(st.power, f) for f, label in POWER}
             if st.HasField("annunciators"):
                 fresh.annun = {label: enum_name(st.annunciators, f) for f, label in ANNUN}
+            if st.HasField("flight"):
+                limiter = st.flight.settings.ifcs_speed_limiter         # (after the lights: see flying_itself)
+                fresh.taken_over, fresh.quantum = flying_itself(
+                    limiter.enabled, limiter.active, st.flight.settings.ifcs_esp.active, fresh.annun.get("QTM"))
             self._log_flight_state(fresh, st)
             if fresh.ship != self._moves_ship:
                 self._moves_ship, self._moves_seen = fresh.ship, set()
@@ -316,6 +333,11 @@ class LiveTelemetry(ShipData):
         else:
             self._jump_left = max(0.0, self._jump_left - dt) if fresh.ship else 0.0
         fresh.quantum = self._jump_left > 0
+        if fresh.taken_over:
+            self._taken_left = JUMP_HOLD_S
+        else:
+            self._taken_left = max(0.0, self._taken_left - dt) if fresh.ship else 0.0
+        fresh.taken_over = self._taken_left > 0
         self.__dict__.update(fresh.__dict__)
 
     def _log_flight_state(self, fresh, st):
@@ -323,6 +345,7 @@ class LiveTelemetry(ShipData):
         be explained afterwards. Ship data only."""
         s = st.flight.settings
         state = (fresh.ship, f"jump: {'yes' if fresh.quantum else 'no'}",
+                 f"the game flying it: {'yes' if fresh.taken_over else 'no'}",
                  f"thrusters {_on_off(fresh.power.get('THR'))}, light {fresh.annun.get('THR')}",
                  f"shields {_on_off(fresh.power.get('SHLD'))}",
                  f"quantum drive light {fresh.annun.get('QTM')}",

@@ -962,7 +962,7 @@ BACKUP = 1
 # The Settings tab's settings that go in a backup, as the MFD app names them (see App.settings_state). Nothing about
 # this PC is in one: not where Game.log is, the screen's backlight, or whether the app starts with Windows.
 BACKUP_SETTINGS = ("auto", "off_after", "wake", "lights", "flash", "animation", "signal_lost", "effects", "auto_panels",
-                   "sound", "volume", "alert_hit", "alert_missile", "link_style")
+                   "sound", "volume", "alert_hit", "alert_missile", "link_style", "clock")
 
 
 def backup_commands(settings):
@@ -981,8 +981,9 @@ def backup_commands(settings):
     for name in EFFECTS:
         if isinstance(effects, dict) and isinstance(effects.get(name), bool):
             out.append(f"effect:{name}:{'on' if effects[name] else 'off'}")
-    for key, command in (("sound", "sound"), ("alert_hit", "alert-hit"), ("alert_missile", "alert-missile"), ("link_style", "link-style")):
-        if isinstance(settings.get(key), str) and re.fullmatch(r"[a-z]{1,12}", settings[key]):
+    for key, command in (("sound", "sound"), ("alert_hit", "alert-hit"), ("alert_missile", "alert-missile"), ("link_style", "link-style"),
+                         ("clock", "clock")):
+        if isinstance(settings.get(key), str) and re.fullmatch(r"[a-z0-9]{1,12}", settings[key]):
             out.append(f"{command}:{settings[key]}")
     return out
 

@@ -2273,7 +2273,8 @@ function settingsPane() {
       field("Screen backlight", choose("backlight", s.backlight_levels, s.backlight ?? "", "backlight", !s.backlight_levels.length),
         s.backlight_levels.length ? "The screen's own brightness, in the steps it has. The BRT knob only darkens the picture."
           : "The screen hasn't said what it can do yet."),
-      field("Button lights", choose("lights", s.lights_choices.map((v) => [v, v ? `${v}%` : "Off"]), s.lights, "lights"), "DAY and NGT change this too.")),
+      field("Button lights", choose("lights", s.lights_choices.map((v) => [v, v ? `${v}%` : "Off"]), s.lights, "lights"), "DAY and NGT change this too."),
+      s.clocks && field("Clock", choose("clock", s.clocks, s.clock, "clock"), "The time in the corner of the MFD. It's this PC's own clock.")),
     section("HIT and missile alerts",
       el("p", { className: "hint" }, "Both are only ever the border of the screen, made to be told apart out of the corner of your eye: "
         + "HIT is red and sudden, and a missile warning is orange and keeps going. A missile warning always wins: while one is up, hits don't show."),

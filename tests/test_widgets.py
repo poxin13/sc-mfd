@@ -284,8 +284,10 @@ for change, expected in (
         (off("THR"), [("THR OFF", "fault")]),
         (off(ifcs=JUMP), [("ESP OFF", "minor"), ("LIMIT ON", "minor")]),
         (off("THR", ifcs=JUMP), [("THR OFF", "fault")]),                 # assists don't matter without thrusters
-        (off(quantum=True, ifcs=JUMP), NORMAL),                          # the game changes them itself in a jump
-        (off("THR", quantum=True, annun={"THR": "MAJOR_ON"}, ifcs=JUMP), NORMAL),
+        (off(quantum=True, taken_over=True, ifcs=JUMP), NORMAL),         # the game changes them itself in a jump
+        (off(taken_over=True, ifcs=JUMP), NORMAL),                       # ...and while it docks the ship for you
+        (off("THR", quantum=True, taken_over=True, annun={"THR": "MAJOR_ON"}, ifcs=JUMP), NORMAL),
+        (off(taken_over=True, annun={"THR": "MAJOR_ON"}, ifcs=JUMP), [("THR", "major")]),      # docking isn't a jump: a thruster fault shows
         (off("COOL", quantum=True, annun={"WPN": "MINOR_ON"}), [("WPN", "minor"), ("COOL OFF", "fault")]),
         (off(annun={"THR": "MAJOR_ON"}), [("THR", "major")]),
         (off(annun={"HIT": "MINOR_ON"}), [("HIT", "major_flash")]), (off(annun={"MISL": "MAJOR_ON"}), [("MISL", "major_flash")]),

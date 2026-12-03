@@ -694,6 +694,12 @@ class Session:
             self.preview.press(data["button"], data["down"], yours=True)
         return {}
 
+    def use_clock(self, style):
+        """Show the clock in the preview as the MFD app does: "12h" or "24h"."""
+        if style in ("12h", "24h"):
+            self.preview.app.cfg["display"]["clock"] = style
+        return {}
+
     def let_go(self, data=None):
         self.preview.let_go()
         return {}
@@ -759,6 +765,7 @@ class Editor:
 
     def __init__(self, session, port=0):
         self.session = session
+        self._clock = None          # the MFD app's choice of clock, once it has said
         self.key = secrets.token_urlsafe(24)
         self.jobs = queue.Queue()
         self.stopping = False
@@ -847,6 +854,10 @@ class Editor:
     def from_app(self, data):
         with self.news:
             self.app_state = data
+        clock = data.get("clock") if isinstance(data, dict) else None
+        if clock in ("12h", "24h") and clock != self._clock:        # the preview's clock follows the MFD's
+            self._clock = clock
+            self.jobs.put((Future(), self.session.use_clock, (clock,)))
         return {}
 
     def to_app_command(self, data):

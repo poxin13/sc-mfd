@@ -150,6 +150,24 @@ ask("backlight:7")
 assert app.backlight == 7 and mirror.sent[-1]["backlight"] == 7 and len(mirror.sent[-1]["backlight_levels"]) == 9
 print("the Settings tab's choices are used and saved: power, lights, flash, animation, sounds, Start with Windows, backlight")
 
+# ---- the corner clock: 12 or 24 hours
+assert config.DEFAULTS["display"]["clock"] == "12h" and app.settings_state()["clock"] == "12h", "12-hour unless you choose 24"
+assert [c[0] for c in app.settings_state()["clocks"]] == ["12h", "24h"]
+assert A.editor_may_ask("clock:24h") and A.editor_may_ask("clock:12h")
+app.on_tray("clock:24h")
+assert saved[-1]["display"]["clock"] == "24h" and app.clock_style == "24h" and app.settings_state()["clock"] == "24h"
+count = len(saved)
+for junk in ("clock:", "clock:24", "clock:12H", "clock:utc", "clock"):
+    app.on_tray(junk)
+assert len(saved) == count and app.clock_style == "24h", "anything else changes nothing"
+app.on_tray("clock:12h")
+assert saved[-1]["display"]["clock"] == "12h" and app.clock_style == "12h"
+app.cfg["display"]["clock"] = "nonsense"
+assert app.clock_style == "12h", "and a config.json with something else in it is 12-hour"
+app.cfg["display"]["clock"] = "12h"
+assert P.backup_commands({"clock": "24h"}) == ["clock:24h"] and "clock" in P.BACKUP_SETTINGS
+print("the clock: 12-hour or 24-hour, chosen in the Settings tab, saved, and kept in a backup")
+
 # ---- the ship list: you choose whether it's used, and whether the app looks for a newer one
 ships = app.settings_state()["ships"]
 assert ships["use"] is True and ships["update"] is True and ships["count"] >= 100 and ships["made"], ships

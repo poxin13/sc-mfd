@@ -22,6 +22,18 @@ for junk in (None, "5", float("nan"), float("inf"), True, [1]):
     assert T.Level().read(junk) is None, junk
 print("levels: once the game has sent a percentage, a nearly empty tank never reads as full")
 
+# ---- the game flying the ship itself: a quantum jump, or docking
+fly = T.flying_itself
+assert fly(False, True, False, "NOMINAL") == (True, True), "ESP off and the limiter on, though it isn't enabled, in NAV mode: a jump"
+assert fly(False, True, False, "OFF") == (True, False), "the same with the quantum drive's light off: docking, not a jump"
+assert fly(False, True, False, None) == (True, True) and fly(False, True, False, "MAJOR_ON") == (True, True),     "a light that says nothing, or something else, still counts as a jump, as it always did"
+for mine in ((True, True, False, "NOMINAL"),        # you enabled the limiter yourself
+             (False, True, True, "NOMINAL"),        # ESP is still on
+             (False, False, False, "NOMINAL"),      # you switched ESP off yourself
+             (False, False, True, "OFF"), (True, True, True, "OFF")):
+    assert fly(*mine) == (False, False), mine
+print("the game flying the ship: a jump in NAV mode, docking in SCM, and never from one assist you changed yourself")
+
 # ---- the same, from the game's own messages (when this PC has read them before)
 try:
     Resp, _, _ = scschema.build(scschema.load()[0])
@@ -44,6 +56,36 @@ if Resp is not None:
     assert tel.ship == "ORIGIN M80" and reads(0.5) == 0.5 and reads(1.0) == 1.0
     assert reads(60) == 0.6 and reads(1.2) == 0.012, "after a percentage, 1.2 is 1.2%"
     print("from the game's messages: hydrogen is read the same way")
+
+    # what was recorded in a Paladin on 2026-12-02: three jumps, and the game docking the ship twice
+    flight, lights = veh.vehicle.state.flight, veh.vehicle.state.annunciators
+    light = {v.name.rsplit("_STATE_", 1)[-1] if "_STATE_" in v.name else v.name: v.number
+             for v in lights.DESCRIPTOR.fields_by_name["qdrv"].enum_type.values}
+    names = {name.split("_")[-1] if name.endswith(("_OFF", "_NOMINAL")) else name: number for name, number in light.items()}
+    off_light, lit_light = names["OFF"], names["NOMINAL"]
+
+    def game_flies(yes, quantum_light):
+        flight.settings.ifcs_esp.enabled, flight.settings.ifcs_esp.active = True, not yes
+        flight.settings.ifcs_speed_limiter.enabled, flight.settings.ifcs_speed_limiter.active = False, yes
+        lights.qdrv = quantum_light
+        tel.update(0.1)
+        return tel.taken_over, tel.quantum
+
+    assert game_flies(False, off_light) == (False, False)
+    assert game_flies(True, off_light) == (True, False), "docking: the game is flying, but it isn't a jump"
+    veh.vehicle.state.flight.state.gear = 2
+    assert tel.transit_of("gear") == (tel.gear in ("DEPLOYING", "RETRACTING")), "so the gear's label still blinks while it moves"
+    for _ in range(15):
+        game_flies(False, off_light)
+    assert (tel.taken_over, tel.quantum) == (False, False), "and it's over a moment after the game hands back"
+    assert game_flies(True, lit_light) == (True, True), "a jump: in NAV mode"
+    assert not tel.transit_of("gear"), "never blinking in quantum travel"
+    game_flies(False, lit_light)
+    assert tel.quantum and tel.taken_over, "held for a moment, because the assists don't change back at the same instant"
+    for _ in range(15):
+        game_flies(False, lit_light)
+    assert (tel.taken_over, tel.quantum) == (False, False)
+    print("from the game's messages: docking isn't a jump, a jump in NAV mode is, and both end when the game hands back")
 
 # ---- a game whose message format can't be read
 tmp = tempfile.TemporaryDirectory()

@@ -162,10 +162,11 @@ def door_warnings(spot):
 
 
 def assist_warnings(spot):
-    """Flight assists that differ from your usual settings (amber). Only once the thrusters are on, not in
-    quantum travel, when the game changes them itself, and not in a gunner's seat, where they're the pilot's."""
+    """Flight assists that differ from your usual settings (amber). Only once the thrusters are on, not while
+    the game is flying the ship itself (a quantum jump, or docking), when it changes them, and not in a gunner's
+    seat, where they're the pilot's."""
     tel = spot.tel
-    if not tel.power.get("THR") or not tel.ifcs or tel.quantum or tel.gunner:
+    if not tel.power.get("THR") or not tel.ifcs or tel.quantum or tel.taken_over or tel.gunner:
         return []
     out = []
     usual = spot.item.get("assists") or spot.page.app.cfg.get("ship_page", {}).get("assist_defaults", {})

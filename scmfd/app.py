@@ -68,6 +68,8 @@ LIGHT_CHOICES, OFF_AFTER_CHOICES, WAKE_CHOICES = (0, 10, 25, 50, 75, 100), (1, 5
 FLASH_CHOICES = (25, 50, 75, 100)     # how bright the button lights flash during an alert, if you've chosen that
 FADE_STEPS_HZ = 20                    # the missile fade changes the lights at most this often (each is a USB command)
 REFUEL_NEWS_S = 60                    # REFUEL COMPLETE only for one this recent, not old ones already in Game.log
+REFUEL_POPUP_S = 8.0                  # how long it stays up: long enough to notice from the corner of your eye
+CLOCKS = {"12h": "12-hour, such as 9:55 PM", "24h": "24-hour, such as 21:55"}
 FLASH_PREVIEW_S = (1.5, 2.5)          # choosing a brightness shows it: HIT, then the missile fade
 HIT_TEST_S = 2.0                      # a test of HIT is as if the game's HIT light were on this long
 SIGNAL_LOST_S = 5.0                  # after an eject: SIGNAL LOST, this long (any button ends it sooner)
@@ -817,6 +819,11 @@ class App:
             Item("Exit", "exit"),
         )
 
+    @property
+    def clock_style(self):
+        """The corner clock: "12h" or "24h". It's this PC's own time."""
+        return "24h" if self.cfg["display"].get("clock") == "24h" else "12h"
+
     def _version_item(self):
         """The tray menu's line about updates: a newer version that's available, or checking for one now."""
         found = self.releases
@@ -892,6 +899,7 @@ class App:
             "backlight": (screen.backlight if self.backlight is None else self.backlight) if screen is not None else None,
             "backlight_levels": [list(level) for level in self._backlight_steps()],
             "lights": self.lights, "lights_choices": sorted({*LIGHT_CHOICES, self.lights}),
+            "clock": self.clock_style, "clocks": [list(x) for x in CLOCKS.items()],
             "flash": self.alert_flash, "flash_choices": [0, *FLASH_CHOICES],
             "alert_hit": self.alert_styles["hit"], "alert_hit_choices": [list(x) for x in alerts.HIT.items()],
             "alert_missile": self.alert_styles["missile"], "alert_missile_choices": [list(x) for x in alerts.MISSILE.items()],
@@ -1032,6 +1040,9 @@ class App:
         elif name == "download":
             # always this project's own releases page, never an address from GitHub's reply. Nothing is downloaded
             webbrowser.open(RELEASE_PAGE)
+        elif name == "clock" and value in CLOCKS:
+            self.cfg["display"]["clock"] = value
+            save_config(self.cfg)
         elif name == "link-style" and value in LINK_STYLES:
             self.cfg.setdefault("effects", {})["link_style"] = value
             save_config(self.cfg)
@@ -1189,7 +1200,7 @@ class App:
             self._refuel_seen = done
             if time.time() - done < REFUEL_NEWS_S:
                 log.info("Landing Services finished refuelling")
-                self.popup_text("REFUEL COMPLETE", 4.0)
+                self.popup_text("REFUEL COMPLETE", REFUEL_POPUP_S)
 
     def _hit_pulse(self):
         """One pulse of the HIT alert, in every style but blink. The alert stays up until the next one is due, so the
@@ -1776,7 +1787,7 @@ class App:
             p.text(sym, "NO MFD", (c, S - c), size=cs, anchor="bottomleft", color="warn")
         elif self.tel.source != "TLM":      # live telemetry is the normal case: only show when it isn't
             p.text(sym, self.tel.source, (c, S - c), size=cs, anchor="bottomleft", color="dim")
-        if self.cfg["display"].get("clock") == "24h":
+        if self.clock_style == "24h":
             clock = time.strftime("%H:%M")
         else:
             clock = time.strftime("%I:%M %p").lstrip("0")

@@ -342,10 +342,16 @@ is red and sudden, and a missile warning is orange and keeps going. You choose a
   The buttons under the sound play each of the four. Nothing else ever makes a sound: not alerts, the knob, rockers or
   switches. If the sound device doesn't work, the buttons still do, and the Settings tab says so.
 - **Screen backlight:** the screen's own brightness steps. This MFD's screen has 9, from 1 (dimmest) to 9 (brightest).
+- **Clock:** the time in the corner of the MFD is this PC's own clock, in 12 hours (`9:55 PM`, the usual one) or 24
+  (`21:55`). The editor's preview follows it.
 - **EJECT:** the first press shows a big warning that nothing covers, until you press again or it times out.
-- **REFUEL COMPLETE** pops up for 4 seconds when Landing Services has finished refuelling, from the game's own
+- **REFUEL COMPLETE** pops up for 8 seconds when Landing Services has finished refuelling, from the game's own
   notification in Game.log. The game doesn't say which fuel, so one message covers both. Only the notification's title
-  is read. There's no message for missiles or ammo, and no quantum fuel warning, because the game doesn't send those.
+  is read. There's no message for missiles or ammo, and no quantum fuel warning, because the game doesn't send those
+  (its quantum fuel reading stays at zero).
+- **While the game flies the ship itself**, it changes the flight assists, so they don't warn: before and during a
+  quantum jump, and while it docks the ship for you. The two are told apart by the quantum drive's light, which is lit
+  for a jump (NAV mode) and off for docking. Only a jump hides a thruster warning and stops the gear's label blinking.
 
 ### Effects
 

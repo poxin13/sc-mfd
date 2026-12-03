@@ -77,6 +77,7 @@ class MadeUpShip(ShipData):
     def reset(self):
         self.ship, self.locomotion, self.on_foot, self.live, self.source = "RSI ZEUS CL", "SEATED", False, True, "TLM"
         self.landed, self.breathable, self.ext_temp, self.nav, self.quantum = False, False, -52.0, False, False
+        self.taken_over = False
         self.gear = self.vtol = self.transform = "RETRACTED"
         self.eject_seats = self.ship_alias = None          # nothing from the ship list
         self.lights = self.light_amp = self.staggered_fire = False
