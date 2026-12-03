@@ -354,9 +354,19 @@ one of the preview's situations, so you can watch it first.
 
 - **Not in front:** while the game isn't the window in front, the buttons don't send anything (as always), and their
   labels, marks and lights dim. They come back as soon as the game is in front. The page itself stays as it is.
-- **Sitting down:** the buttons go dark and come in from the top behind a scan line, the button lights come up, and
-  **DATA LINK** with your seat (pilot, gunner or crew) types out the ship's name where messages go. **Getting up**,
-  the buttons and lights flicker as the link drops.
+- **Sitting down:** **DATA LINK** with your seat (pilot, gunner or crew), the ship's name, and the buttons coming in
+  as the button lights come up. You choose how it looks, in **Settings** under **Effects**:
+
+  | Style | What it does |
+  |---|---|
+  | **Name plate** (what a new setup has) | The ship's name opens large between two brackets, the buttons bloom outward from it, then the name moves up into the Ship name widget's place |
+  | **Scan line** | The buttons appear behind a line running down the screen, and the name types out in a small box |
+  | **Handshake** | Three lines report in (`CARRIER`, `SYNC`, `DATA LINK`), each bringing in a side of the buttons, then the name types in. The lines are about the link, never the ship's systems |
+  | **Tune in** | The whole picture rolls, tears and hisses like an old set finding its signal, then locks |
+  | **Decode** | Every label starts scrambled and settles into its words, one after another around the screen |
+
+  Choosing one plays it in the editor's preview and on the MFD, and **Demo sitting down** plays it again. None lasts
+  longer than three and a half seconds. **Getting up**, the buttons and lights flicker as the link drops.
 - **Ship power:** turning the ship's power off collapses the picture like an old CRT, into a line, then a dot, then
   back to the page, powered down. Turning it on warms it up, like the startup animation.
 - **Death:** static and **SIGNAL LOST**, then the page dims until you respawn, which warms it up again. It comes from
@@ -402,6 +412,19 @@ other controls, your color sets, and the Settings tab's settings. In the editor'
 
 Nothing about one PC is in a backup: not where Game.log is, the screen's backlight, Start with Windows, the button
 mapping or the calibration. So a backup from one PC works on another. Copying the whole `my-setup` folder works too.
+
+## Tapping and holding
+
+A button's **Type** can be **Tap or hold**, in two ways:
+
+- **The usual way:** a tap is sent as you press, and keeping it down then holds the keys too. For keys like power,
+  where a tap is one pip and holding is all of them.
+- **Holding is a different command in the game** (a tick box under the type): nothing is sent until you let go, which
+  is a tap, or have kept it down for half a second, when the keys are held with no tap first. **GEAR** on the example
+  panel works this way: a tap is the landing gear, and holding it is the game's auto land (with the usual keybinds,
+  where both are `N`).
+
+While the keys are held, the button's message stays up where popups go and its label is lit, until you let go.
 
 ## Behavior can't be edited away
 
@@ -485,6 +508,8 @@ tests/          python tests/run_all.py runs them all (about 4 minutes), or run 
   test_crew.py      no pilot warnings in a gunner's seat
   test_devices.py   which controller and which screen are the MFD's, with other MFDs and monitors connected
   test_alerts.py    the HIT and missile alert styles, the lights following them, and a missile always winning
+  test_link_styles.py    the five ways sitting down can look, and that each ends on your panel as it always is
+  test_hold.py      buttons you tap or hold, and GEAR's auto land
   test_sounds.py, test_alert_lights.py, test_fuel.py    button sounds, flashing the button lights and the
                     screen backlight, and H-FUEL LOW and REFUEL COMPLETE
   test_restart.py   restarting: closing the MFD app that's running, and only ever an MFD app

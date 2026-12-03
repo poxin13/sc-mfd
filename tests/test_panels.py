@@ -624,7 +624,7 @@ assert app.keys.calls == ["send", "hold"]
 save(combat, lambda p: p.update(name="FIGHTING"))
 swap("3", ["panel-3", combat])
 step(secs=1.0)
-assert app.keys.calls == ["send", "hold"] and app.page.hold[2] and app.popup is None, "another panel's changes don't interrupt this one"
+assert app.keys.calls == ["send", "hold"] and app.page.hold[2] and app.popup[1] == app.page.holds[app.page.hold[0]],     "another panel's changes don't interrupt this one (the popup is the held button's own message)"
 button(act_of[hold], False)
 step()
 press(act_of[eject])

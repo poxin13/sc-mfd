@@ -151,6 +151,8 @@ def clean_button(b, where):
     if not (isinstance(confirm, bool) or confirm == "off"):
         raise PanelError("A second press is needed always, only to turn off, or never", where)
     hold = _text(b.get("hold", ""), "The message for holding", where, MAX_NAME)
+    if not isinstance(b.get("hold_alone", False), bool):
+        raise PanelError("hold_alone must be on or off", where)
     if sum(map(bool, (in_game, confirm, hold, choices, action, opens is not None))) > 1:
         raise PanelError("A button can only be one type", where)
     if choices is not None:
@@ -169,6 +171,8 @@ def clean_button(b, where):
         out["confirm"] = confirm
     if hold:
         out["hold"] = hold
+        if b.get("hold_alone"):         # holding is a different command in the game, so there's no tap first
+            out["hold_alone"] = True
     for what, value in (("in_game", in_game), ("on_foot", b.get("on_foot", False))):
         if value:
             out[what] = True
@@ -380,8 +384,13 @@ def is_blank(panel):
 def which_preset(b):
     """The preset a button from older settings matches, or None. Both its message and its behavior must match."""
     for p in PRESETS:
-        if all(p["button"].get(k) == b.get(k) for k in ("name", "state", "confirm", "hold", "in_game", "action")) and (
-                ("choices" in p["button"]) == ("choices" in b)) and ("open" in p["button"]) == ("open" in b):
+        ours = p["button"]
+        # Holding is something extra on a preset where it's a command of its own (GEAR's auto land), and came later:
+        # a button from before then, without it, is still that preset.
+        held = (ours.get("hold"), ours.get("hold_alone")) == (b.get("hold"), b.get("hold_alone")) or (
+            bool(ours.get("hold_alone")) and not b.get("hold"))
+        if held and all(ours.get(k) == b.get(k) for k in ("name", "state", "confirm", "in_game", "action")) and (
+                ("choices" in ours) == ("choices" in b)) and ("open" in ours) == ("open" in b):
             return p["id"]
     return None
 
@@ -953,7 +962,7 @@ BACKUP = 1
 # The Settings tab's settings that go in a backup, as the MFD app names them (see App.settings_state). Nothing about
 # this PC is in one: not where Game.log is, the screen's backlight, or whether the app starts with Windows.
 BACKUP_SETTINGS = ("auto", "off_after", "wake", "lights", "flash", "animation", "signal_lost", "effects", "auto_panels",
-                   "sound", "volume", "alert_hit", "alert_missile")
+                   "sound", "volume", "alert_hit", "alert_missile", "link_style")
 
 
 def backup_commands(settings):
@@ -972,7 +981,7 @@ def backup_commands(settings):
     for name in EFFECTS:
         if isinstance(effects, dict) and isinstance(effects.get(name), bool):
             out.append(f"effect:{name}:{'on' if effects[name] else 'off'}")
-    for key, command in (("sound", "sound"), ("alert_hit", "alert-hit"), ("alert_missile", "alert-missile")):
+    for key, command in (("sound", "sound"), ("alert_hit", "alert-hit"), ("alert_missile", "alert-missile"), ("link_style", "link-style")):
         if isinstance(settings.get(key), str) and re.fullmatch(r"[a-z]{1,12}", settings[key]):
             out.append(f"{command}:{settings[key]}")
     return out

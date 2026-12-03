@@ -685,6 +685,7 @@ class Session:
             self.preview.show_button(data["button"])
         elif isinstance(data.get("situation"), str):
             self.preview.use_alerts(data.get("alerts"))       # (the Settings tab: the style you've just chosen)
+            self.preview.use_link(data.get("link"))
             self.preview.show(data["situation"])
         return {}
 

@@ -38,7 +38,8 @@ for n, b in enumerate(panel["buttons"].values()):
         b["keys"] = f"ralt+{'abcdefghijklmnopqrstuvwxyz'[n]}"
 panel.pop("preset", None)
 cfg = config._merge(config.DEFAULTS, {"gamelog": {"enabled": False}, "telemetry": {"enabled": False}, "hangar": {"enabled": False},
-                                      "alerts": {"hit": "blink", "missile": "fade"}})       # (test_alerts.py has the other styles)
+                                      "alerts": {"hit": "blink", "missile": "fade"},        # (test_alerts.py has the other styles)
+                                      "effects": {"link_style": "scan"}})                   # (and test_link_styles.py)
 P.apply(P.clean(panel), cfg)
 sent = []
 args = types.SimpleNamespace(snapshot="x", window=False, map=False, list=False, verbose=False)
@@ -117,7 +118,7 @@ def seat(ship="RSI ZEUS CL", locomotion="SEATED", role="PILOT"):
 def fresh(ship="RSI ZEUS CL", locomotion="SEATED"):
     """Seated (or not) and flying normally, with the game in front, and nothing playing."""
     active[0] = "starcitizen.exe"
-    app.cfg["effects"] = dict(config.DEFAULTS["effects"])
+    app.cfg["effects"] = dict(config.DEFAULTS["effects"], link_style="scan")      # (test_link_styles.py has the other styles)
     tel.live, tel.source = True, "TLM"
     seat(ship, locomotion)
     tel.power = {k: True for k in ON}
@@ -438,7 +439,7 @@ print("dying: static with nothing over it, not even HIT; then dim until you resp
 # ---- settings, and what the editor may ask for
 fresh()
 assert app.settings_state()["effects"] == {"dim": True, "link": True, "ship_power": True, "death": True}
-assert config.DEFAULTS["effects"] == {"dim": True, "link": True, "ship_power": True, "death": True}
+assert config.DEFAULTS["effects"] == {"dim": True, "link": True, "ship_power": True, "death": True, "link_style": "plate"}
 before = len(saved)
 for junk in ("effect:", "effect:nope:on", "effect:link:yes", "effect:link", "effect:dim:on:off", "effect::on"):
     app.on_tray(junk)

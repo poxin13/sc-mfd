@@ -23,7 +23,7 @@ import pygame  # noqa: E402
 from . import __version__, alerts, checks, panel as panels, startup, styles, winmon  # noqa: E402
 from .config import DATA, FROZEN, ROOT, load_config, load_state, program, save_config, save_state, switch_position  # noqa: E402
 from .crt import CrtCollapse, CrtStartup  # noqa: E402
-from .effects import LINK_TYPE_S, NAMES as EFFECT_NAMES, Effects, level as fx_level  # noqa: E402
+from .effects import LINK_STYLES, NAMES as EFFECT_NAMES, Effects, level as fx_level  # noqa: E402
 from .hw import InputManager, vidpid  # noqa: E402
 from .keys import KeySender  # noqa: E402
 from .hangar import HangarStatus  # noqa: E402
@@ -898,6 +898,7 @@ class App:
             "animation": bool(self.cfg["startup_animation"].get("enabled", True)),
             "signal_lost": bool(self.cfg["eject"].get("signal_lost", True)),
             "effects": {name: self.fx.on(name) for name in EFFECT_NAMES},
+            "link_style": self.fx.link_style, "link_styles": [list(x) for x in LINK_STYLES.items()],
             "auto_panels": bool(self.cfg["auto_panels"].get("enabled", True)),
             "ships": {"use": self.ship_list.use, "update": self.ship_list.update, "count": len(self.ship_list.ships),
                       "made": self.ship_list.ships.made, "game": self.ship_list.ships.game},
@@ -1031,6 +1032,12 @@ class App:
         elif name == "download":
             # always this project's own releases page, never an address from GitHub's reply. Nothing is downloaded
             webbrowser.open(RELEASE_PAGE)
+        elif name == "link-style" and value in LINK_STYLES:
+            self.cfg.setdefault("effects", {})["link_style"] = value
+            save_config(self.cfg)
+            self.fx.demo()                       # choosing one shows it, if your panel is showing
+        elif name == "link-demo":
+            self.fx.demo()
         elif name == "effect":
             which, _, on = value.partition(":")
             if which in EFFECT_NAMES and on in ("on", "off"):
@@ -1426,6 +1433,8 @@ class App:
                         self.press_inner(int(act[5:]))
                 except ValueError:
                     pass
+            else:
+                self.page.on_release()       # (a button that waits to see whether it's a tap or a hold)
         elif act in ("brt_up", "brt_down"):
             if down:
                 self.knob_turn(+1 if act == "brt_up" else -1)
@@ -1731,6 +1740,8 @@ class App:
                 if look == "words":
                     text, look = "INC" if text == "+" else "DEC", None
                 bent = look == "bent_arrows" and side in "LR"
+                if look is None:       # (one of the sit-down styles scrambles the words for a moment)
+                    text = self.fx.label_text(f"i{n}" if black else n, x / S, y / S, text)
                 if self.page.osb_ticks and inset >= p.px(22) and not bent and part != "end":
                     if self.style["marks"] == "upright" and self.style["black_marks"] == "12":
                         self._draw_mark(sym, ex, ey, side, black, tick)
@@ -1742,7 +1753,7 @@ class App:
                 flash = flash_state[0] == n and self.t - flash_state[1] < 0.15
                 if boxed == flash:
                     color = thin            # just the text, no box
-                k = self.fx.label_k(f"i{n}" if black else n, y / S)
+                k = self.fx.label_k(f"i{n}" if black else n, y / S, x / S)
                 if bent:
                     styles.draw_bent_arrow(p, sym, text, ex, ey, side, inset, color, tick, boxed != flash)
                 elif look == "hollow_arrows":
@@ -1798,6 +1809,9 @@ class App:
         if self.t < self.signal_lost_until or (self.fx.static and self.fx.showing) or \
                 (menu is None and getattr(self.page, "warning_up", False)):
             return                 # nothing covers SIGNAL LOST or the big EJECT warning
+        if menu is None and self.popup[0] == "link":
+            self.fx.draw_banner(sym, S, *self.popup[1])       # sitting down, in the style you've chosen (effects.py)
+            return
         p, area = self.paint, self.popup_rect(S)
         panel = pygame.Surface(area.size, 0, 32)
         border = panel.get_rect().inflate(-2 * p.px(5), -2 * p.px(5))      # leaves a black gap around it
@@ -1812,8 +1826,6 @@ class App:
             while size > 16 and (p.measure(text, size)[0] > inside.w or p.measure(text, size)[1] > inside.h):
                 size -= 1
             p.text(panel, text, (inside.centerx, inside.centery - p.cap_shift(p.px(size))), size=size)
-        elif kind == "link":
-            self._draw_link(panel, inside, *text)
         else:
             if kind == "brt":
                 label, level = "BRT", self.brt
@@ -1834,24 +1846,6 @@ class App:
                 p.rect(panel, fill, w=0)
         apply_glow(panel, self.glow)
         sym.blit(panel, area)
-
-    def _draw_link(self, panel, inside, title, ship, at):
-        """You've sat down: DATA LINK (and your seat) over the ship's name, which types itself out."""
-        p = self.paint
-        small, size = 18, 32
-        while size > 16 and p.measure(ship, size)[0] > inside.w:
-            size -= 1
-        p.text(panel, title, (inside.centerx, inside.top + p.px(7) - p.cap_shift(p.px(small))), size=small, color="dim")
-        typed = min(1.0, (self.t - at) / LINK_TYPE_S)
-        shown = ship[:math.ceil(len(ship) * typed)]
-        left = inside.centerx - p.measure(ship, size)[0] / 2       # where the whole name starts, so it doesn't move
-        y = inside.bottom - p.px(15) - p.cap_shift(p.px(size))
-        if shown:
-            p.text(panel, shown, (left, y), size=size, anchor="midleft")
-        if typed < 1:
-            w, h = p.px(size * 0.5), p.px(size * 0.62)
-            x = left + (p.measure(shown, size)[0] if shown else 0) + p.px(3)
-            pygame.draw.rect(panel, p.color("fg"), (round(x), round(inside.bottom - p.px(15) - h / 2), w, h))
 
     def _draw_menu(self, panel, inside, title, options, selected, left):
         """A row of choices on the popup panel, the selected one filled in, over a bar that runs down to

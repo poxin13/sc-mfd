@@ -495,9 +495,16 @@ class Preview:
         def sit():
             ship = self.ship
             ship.ship, ship.locomotion, ship.on_foot, ship.crew_role = "RSI ZEUS CL", "SEATED", False, "PILOT"
+        lasts = fx_mod.LINK_BANNER[self.app.fx.link_style] + 0.8
         return [(1.4, "On foot", stand),
-                (3.2, "You sit down: DATA LINK, and the buttons come in. Unless it's off in Settings", sit),
+                (lasts, "You sit down: DATA LINK, and the buttons come in. Unless it's off in Settings", sit),
                 (2.0, "You get up: the buttons flicker as the link drops", stand)]
+
+    def use_link(self, style):
+        """Show sitting down in this style from now on (the Settings tab's choice, as you make it). Anything that
+        isn't a style is left as it was."""
+        if isinstance(style, str) and style in fx_mod.LINK_STYLES:
+            self.app.cfg.setdefault("effects", {})["link_style"] = style
 
     def _steps_ship_power(self):
         def power(on):
@@ -545,6 +552,13 @@ class Preview:
             steps = [(1.0, "Ready", None), (0.7, "First press: the menu opens on 1", lambda: self.tap(key))]
             steps += [(0.7, f"Next press: {n}", lambda: self.tap(key)) for n in range(2, count + 1)]
             return steps + [(self.page.choose_s + 1.5, "When the bar runs out, that one is sent", None)]
+        if b.get("hold") and b.get("hold_alone"):
+            moves = state in ("gear", "vtol", "transform")
+            return [(1.0, "Ready", None),
+                    (MOVE_S if moves else 1.6, "A tap sends its keys when you let go" + (": it blinks while it moves" if moves else ""),
+                     lambda: self.tap(key)),
+                    (2.2, "Kept down, its keys are held instead, with no tap first", lambda: self.press(key)),
+                    (1.2, "Let go", lambda: self.press(key, False))]
         if b.get("hold"):
             return [(0.8, "Ready", None), (1.6, "A tap sends its keys once", lambda: self.tap(key)),
                     (2.0, "Keep it down, and its keys are held down too", lambda: self.press(key)),

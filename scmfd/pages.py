@@ -60,6 +60,9 @@ class Page:
     def on_inner(self, i):
         pass
 
+    def on_release(self):
+        """A button around the screen was let go."""
+
     def symbol_style(self, bid):
         """How to draw a "+" or "-" button."""
         return self.app.style["plus_minus"]
@@ -654,6 +657,7 @@ class ShipPage(Page):
         self.confirm = {}      # button -> "always" needs a second press, "off" only to switch off
         self.ejects = set()    # EJECT buttons: SIGNAL LOST once one has been sent
         self.holds = {}        # button -> text to show once its keys are being held down
+        self.hold_alone = set()    # ... the ones where holding is a different command, so nothing is tapped first
         self.on_foot = set()   # buttons that stay bright on foot and in EVA
         self.choices = {}      # button -> [(parsed keys, combo), ...] picked from a small menu
         self.unset = set()     # buttons that don't have a key yet
@@ -689,6 +693,8 @@ class ShipPage(Page):
                 self.on_foot.add(n)
             if b.get("hold"):
                 self.holds[n] = str(b["hold"]).upper()
+                if b.get("hold_alone"):
+                    self.hold_alone.add(n)
             if self._is_color(b.get("color")):
                 name = self.normal[n] = f"button {n}"
                 colors[name] = tuple(b["color"])
@@ -796,6 +802,9 @@ class ShipPage(Page):
             if self.choosing is not None and self.choosing[0] == n:
                 color = "fg" if self.app.alerting else "prompt_fill"
                 out[n] = (lab.split("\n")[0] + f"\n{self.choosing[1] + 1}", True, color)   # its menu is up
+                continue
+            if self.hold is not None and self.hold[0] == n and self.hold[2]:
+                out[n] = (lab, True, self.normal.get(n, "fg"))      # its keys are being held down
                 continue
             if tel.live and key and tel.transit_of(key):
                 out[n] = (lab, blink, "warn")      # gear / VTOL moving: blinking amber box
@@ -909,6 +918,11 @@ class ShipPage(Page):
             self.switched_on.pop(n, None)
         elif confirm == "off":
             self.switched_on[n] = self.app.t
+        if n in self.hold_alone:
+            # Holding it is a different command in the game (landing gear, or auto land). So nothing is sent yet:
+            # a tap when you let go, or the keys held down once you've kept it down long enough.
+            self.hold = [n, self.app.t, False]
+            return
         self._send(parsed, combo, name)
         if confirm == "always" and n in self.ejects:
             self.app.eject_sent()             # SIGNAL LOST once the game says you've left the ship
@@ -1001,10 +1015,19 @@ class ShipPage(Page):
 
     def _update_hold(self):
         """A "hold" button taps its keys when pressed. Kept down, it then holds them too, which the
-        game treats as a different command (one pip -> max or min)."""
+        game treats as a different command (one pip -> max or min). One where holding is a command of its own
+        (hold_alone) isn't tapped first: it's tapped when you let go, if you let go before the keys are held.
+        While the keys are held, its message stays up where popups go, and its label is lit."""
         n, since, holding = self.hold
         if not self._is_down(n):
+            if not holding and n in self.hold_alone and self._game_active():
+                _, parsed, name, combo = self.binds[n]
+                self.hold = None
+                self._send(parsed, combo, name)        # let go early: a tap after all
+                return
             self._end_hold()
+        elif holding:
+            self.app.popup_text(self.holds[n], 0.3)    # for as long as you hold it
         elif not holding and self.app.t - since >= self.HOLD_AFTER_S:
             if not self._game_active():
                 self._end_hold()
@@ -1012,7 +1035,12 @@ class ShipPage(Page):
             self.app.keys.hold(self.binds[n][1], ok=self._game_active)
             log.info("holding %s (%s)", self.binds[n][3], self.holds[n])
             self._say(self.holds[n], "fg")
+            self.app.popup_text(self.holds[n], 0.3)
             self.hold[2] = True
+
+    def on_release(self):
+        if self.hold is not None:
+            self._update_hold()          # straight away: if it was a tap, it's sent now and not a frame later
 
     def _end_hold(self):
         if self.hold is not None:

@@ -119,8 +119,9 @@ DEFAULTS = {
         # Short effects, each one on or off. dim: the button labels and lights dim while the game isn't the window in
         # front. link: DATA LINK and the ship's name when you sit down, and a flicker when you get up. ship_power:
         # the picture collapses like an old CRT when the ship's power goes off, and warms up when it comes on.
-        # death: static when you die, then dim until you respawn.
-        "dim": True, "link": True, "ship_power": True, "death": True,
+        # death: static when you die, then dim until you respawn. link_style: how sitting down looks, one of the
+        # styles in effects.py: plate, scan, handshake, tune or decode.
+        "dim": True, "link": True, "ship_power": True, "death": True, "link_style": "plate",
     },
     "ships": {
         # Each ship's usual name and ejection seats, from the Star Citizen Wiki (see ships.py). They're hints, and

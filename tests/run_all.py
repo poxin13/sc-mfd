@@ -13,6 +13,7 @@ EACH_S = 600
 
 
 def main(names):
+    sys.stdout.reconfigure(errors="replace")        # a test's output can have characters this window can't show
     tests = sorted(HERE.glob("test_*.py"))
     if names:
         tests = [t for t in tests if t.stem in names or t.name in names]

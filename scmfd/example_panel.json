@@ -99,6 +99,8 @@
       "label": "GEAR",
       "keys": "n",
       "name": "LANDING GEAR",
+      "hold": "AUTO LAND",
+      "hold_alone": true,
       "state": "gear",
       "preset": "gear"
     },

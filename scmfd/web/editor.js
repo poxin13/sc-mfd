@@ -1016,7 +1016,7 @@ function typeOf(b) {
 
 function setType(b, type) {
   const combo = b.choices ? b.choices[0] : b.keys || "";
-  for (const k of ["in_game", "choices", "hold", "confirm", "keys", "action", "open"]) delete b[k];
+  for (const k of ["in_game", "choices", "hold", "hold_alone", "confirm", "keys", "action", "open"]) delete b[k];
   if (type === "menu") b.choices = [combo, ""];
   else b.keys = type === "label" || ON_MFD_ONLY.includes(type) ? "" : combo;
   if (ON_MFD_ONLY.includes(type)) delete b.state;
@@ -1104,6 +1104,11 @@ function buttonPane() {
       on: { input: (e) => { if (e.target.value.trim()) edit((x) => { x.hold = e.target.value; }, { merge: "hold" }); },
         change: (e) => { e.target.value = panel.buttons[selected]?.hold ?? ""; } },
     })));
+    parts.push(checkbox("hold_alone", "Holding it is a different command in the game, so don't tap first", Boolean(b.hold_alone),
+      (on) => edit((x) => { if (on) x.hold_alone = true; else delete x.hold_alone; }, { again: true })));
+    parts.push(el("p", { className: "hint" }, b.hold_alone
+      ? "Nothing is sent until you let go (a tap) or have kept it down for half a second (the keys are held). For keys like landing gear, where holding is auto land."
+      : "A tap is sent as you press, and keeping it down then holds the keys too. For keys like power, where a tap is one pip and holding is all of them."));
   }
   if (type === "twice") {
     parts.push(field("When it needs a second press", Object.assign(select(
@@ -1198,6 +1203,7 @@ function doesBox(b) {
   else if (type === "label") list.push("The MFD sends nothing. Star Citizen reads this button itself, whichever panel is showing.");
   else if (!combos.every(Boolean)) list.push(type === "menu" ? "Sends nothing until every choice has keys" : "Sends nothing until it has a key");
   else if (type === "press") list.push(`One press sends ${shown(b.keys)}`);
+  else if (type === "hold" && b.hold_alone) list.push(`A tap sends ${shown(b.keys)}, when you let go`, "Kept down, it holds those keys instead, with no tap first");
   else if (type === "hold") list.push(`A tap sends ${shown(b.keys)}. Keeping it pressed holds those keys down.`);
   else if (type === "menu") {
     list.push(`Opens a menu. Each press moves to the next of ${combos.length} choices.`,
@@ -2178,6 +2184,13 @@ function demoAlert(kind, style, chosen = false) {
   setApp(chosen ? `alert-${kind}:${style}` : `alert-test:${kind}`);
 }
 
+/** Show sitting down in the preview here and on the MFD, in a style. chosen: you've just picked it, so the MFD app
+keeps it too (and shows it by itself). */
+function demoLink(style, chosen = false) {
+  post("/api/show", { situation: "seat", link: style }).catch(report);
+  setApp(chosen ? `link-style:${style}` : "link-demo");
+}
+
 async function setApp(command) {
   try {
     await post("/api/app", { command });
@@ -2287,6 +2300,11 @@ function settingsPane() {
       ...(s.effects ? [
         onOff("effect_dim", "Dim the button labels and lights while the game isn't the window in front", s.effects.dim, "effect:dim"),
         onOff("effect_link", "DATA LINK and the ship's name when you sit down, and a flicker when you get up", s.effects.link, "effect:link"),
+        ...(s.link_styles ? [
+          field("How sitting down looks", Object.assign(select(s.link_styles, s.link_style, (v) => demoLink(v, true), "link-style"), { disabled: !s.effects.link }),
+            "Choosing one shows it in the preview here, and on the MFD if your panel is showing."),
+          el("div", { className: "buttons" }, Object.assign(button("Demo sitting down", () => demoLink(s.link_style)), { disabled: !s.effects.link })),
+        ] : []),
         onOff("effect_ship_power", "The picture collapses like an old CRT when the ship's power goes off, and warms up when it comes on",
           s.effects.ship_power, "effect:ship_power"),
         onOff("effect_death", "Static when you die, then dim until you respawn", s.effects.death, "effect:death"),

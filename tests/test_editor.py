@@ -317,7 +317,7 @@ def checks(editor, folder):
                 seen.add(hash(new[3]))
             if not texts or texts[-1] != new[2]["text"]:
                 texts.append(new[2]["text"])
-    assert "Pressed: it blinks while it moves" in texts and demo == "11" and len(seen) >= 3, (texts, demo, len(seen))
+    assert any("it blinks while it moves" in text for text in texts) and demo == "11" and len(seen) >= 3, (texts, demo, len(seen))
     for junk in ("after=x&have=y", "after=&have=", "", "after=99999999999999999999"):
         assert ask("GET", f"/api/frame?{junk}")[0] in (200, 204), junk
     print(f"live picture: exactly the app's pixels, and each change shows in {took * 1000:.0f} ms")
