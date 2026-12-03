@@ -32,6 +32,15 @@ def checks(editor, folder):
 
     def ask(method, path, body=None, headers=None, raw=None, add=True):
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+        for pause in (1, 2, 4, 8, 15, 30, None):
+            try:
+                c.connect()
+                break
+            except OSError as e:
+                # after very many requests in a row, Windows can have no port left for a new one for a while
+                if getattr(e, "winerror", None) != 10048 or pause is None:
+                    raise
+                time.sleep(pause)
         h = {"X-Editor-Key": key} if add else {}
         if body is not None:
             raw = json.dumps(body).encode()

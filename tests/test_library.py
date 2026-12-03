@@ -487,4 +487,34 @@ assert not problems, problems[:3]
 assert store.read(store.path)["buttons"] == mine["buttons"] and set(store.switch(store.ids())) == {"1", "2", "3"}
 assert not list(store.folder.rglob("*.tmp")) and not list(store.older.glob("unreadable*")), "never half written"
 print("two programs saving the same files at once: never broken, and always readable")
+
+# Windows sometimes says "permission denied", not "it's already there", about a name another program is making or
+# removing at that moment. The next name is used. A folder that really can't be written to still fails.
+store = new_store()
+tried = []
+
+
+def busy_twice(path):
+    tried.append(path.name)
+    if len(tried) <= 2:
+        raise PermissionError(13, "Permission denied")
+    path.write_bytes(b"{}")
+
+
+kept = store._keep("ship", busy_twice)
+assert len(tried) == 3 and kept == tried[-1] and kept.endswith(" 3.json") and (store.older / kept).exists(), tried
+tried.clear()
+
+
+def never_allowed(path):
+    tried.append(path.name)
+    raise PermissionError(13, "Permission denied")
+
+
+try:
+    store._keep("ship", never_allowed)
+    raise AssertionError("a folder that can't be written to is an error")
+except PermissionError:
+    assert 5 < len(tried) < 40, len(tried)
+print("a name that's busy for a moment: the next one is used, and a folder that can't be written to is still an error")
 print("ALL OK")

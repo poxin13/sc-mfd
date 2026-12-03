@@ -22,4 +22,6 @@ jobs:
       - name: Install what the app needs
         run: python -m pip install -r requirements.txt -c packaging/tested-versions.txt
       - name: Run every test
+        env:
+          SDL_AUDIODRIVER: dummy          # GitHub's machines have no sound device, and waiting for one is slow
         run: python tests/run_all.py

@@ -87,7 +87,7 @@ def offline(url):
 
 
 hangar._fetch = offline
-release.fetch = offline            # (checking for a newer version of the app)
+release.fetch = lambda url=None: offline(url)            # (checking for a newer version of the app)
 from scmfd import ships as ship_list  # noqa: E402
 
 ship_list.fetch = lambda url=None: offline(url)          # (the ship list looks for a newer one when the app starts)

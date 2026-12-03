@@ -638,13 +638,22 @@ class Store:
         """Put a new file in older/, such as "ship 2026-12-01 18-00-00.json". It never replaces one that's there, even
         if another program is doing the same thing. Returns its name."""
         self.older.mkdir(parents=True, exist_ok=True)
-        name, k = f"{name} {time.strftime('%Y-%m-%d %H-%M-%S')}", 1
+        name, k, busy = f"{name} {time.strftime('%Y-%m-%d %H-%M-%S')}", 1, 0
         while True:
             path = self.older / f"{name}{f' {k}' if k > 1 else ''}.json"
             try:
                 put(path)
                 return path.name
             except FileExistsError:
+                k += 1
+            except PermissionError:
+                # Windows can say this, and not that the file is there, about a name another program is making or
+                # removing at this very moment. The next name is free. A folder that really can't be written to
+                # still fails, after a few tries.
+                busy += 1
+                if busy > 20:
+                    raise
+                time.sleep(0.01 * busy)
                 k += 1
 
     def _keep_unreadable(self, path):
