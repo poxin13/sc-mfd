@@ -127,7 +127,7 @@ in three sizes.
 | **Hydrogen**, **Boost** | A bar that turns amber, then red |
 | **Location**, **Zone and air** | Who's in charge here, armistice, monitored space, air and temperature |
 | **Health and oxygen** | Works on foot too |
-| **Exec hangar** | Whether it's open, and the countdown |
+| **Exec hangar** | Whether it's open, the countdown, and when it next opens and closes on your PC's clock |
 | **Server** | Your region, and how long you've been on |
 | **Stopwatch**, **Note** | A timer, and up to three notes of your own |
 

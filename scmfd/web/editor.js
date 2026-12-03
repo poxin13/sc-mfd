@@ -1938,7 +1938,10 @@ function widgetSettings(item) {
       (v) => editWidget((w) => { w.show = v; }), "server show")));
   }
   if (item.type === "hangar") {
-    parts.push(checkbox("hangar lights", "Show its five lights", item.lights !== false,
+    parts.push(field("Clock times", select(Object.entries(widgets.hangar_times), item.times || "window",
+      (v) => editWidget((w) => { w.times = v; }, { again: true }), "hangar times"),
+    "On this PC's clock, 12 or 24 hours as the corner clock is."),
+    checkbox("hangar lights", "Show its five lights", item.lights !== false,
       (on) => editWidget((w) => { w.lights = on; }, { again: true })),
     field("Amber for the last", el("input", {
       type: "number", min: 0, max: widgets.max_minutes, step: 1, value: item.minutes ?? widgets.usual.minutes,

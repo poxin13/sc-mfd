@@ -85,7 +85,8 @@ def variations(name):
     if name == "server":
         return [{"type": name, "show": s} for s in L.SERVER_SHOWS]
     if name == "hangar":
-        return [{"type": name}, {"type": name, "lights": False}, {"type": name, "minutes": 180}]
+        return [{"type": name}, {"type": name, "lights": False}, {"type": name, "minutes": 180},
+                *[{"type": name, "times": t, "lights": on} for t in L.HANGAR_TIMES for on in (True, False)]]
     if name == "note":
         return [{"type": name, "text": t} for t in ("", "A", "W" * 26, "W" * 26 + "\n" + "W" * 26, "ONE\nTWO")]
     return [{"type": name}]
@@ -439,6 +440,66 @@ for assists, expected in ((None, []), ({"ESP": True, "GSAFE": False, "LIMIT": Fa
     draw({"type": "warnings", **({} if assists is None else {"assists": assists})}, "middle", start, 0.535)
     assert [t for t, style in words if style == "minor"] == expected, (assists, words)
 W.word_row = real_row
+
+# the exec hangar's clock times: the next window (the usual one), only the next change, or none, as it always was
+assert list(L.HANGAR_TIMES) == ["window", "next", "none"]
+assert L.clean_widget({"type": "hangar", "times": "window"}) == {"type": "hangar"}, "the usual one isn't written down"
+assert L.clean_widget({"type": "hangar", "times": "next", "lights": False}) == {"type": "hangar", "lights": False, "times": "next"}
+for bad in ("later", "", 5, None, ["next"], True):
+    refused({"top": [{"type": "hangar", "times": bad}], "middle": [], "bottom": []}, "hangar widget")
+assert L.size_of({"type": "hangar", "lights": False, "times": "none"})[0] < L.size_of({"type": "hangar", "lights": False})[0]     == L.size_of({"type": "hangar"})[0] == L.size_of({"type": "hangar", "times": "none"})[0], "the same space as before, or one line"
+H = W.hangar
+at = time.mktime((2026, 12, 3, 21, 42, 0, 0, 0, -1))
+assert H.clock(at) == "9:42 PM" and H.clock(at, "24h") == "21:42" and H.clock(at, meridiem=False) == "9:42"
+assert H.clock(at + 3 * 3600 + 5 * 60) == "12:47 AM" and H.clock(at - 9 * 3600 - 37 * 60, "24h") == "12:05"
+assert H.window(at, at + 65 * 60) == "9:42-10:47 PM" and H.window(at + 7200, at + 7200 + 65 * 60) == "11:42 PM-12:47 AM"
+assert H.window(at, at + 65 * 60, "24h") == "21:42-22:47"
+open_s, shut_s = app.hangar.lengths()
+assert abs(open_s - 65 * 60) < 2 and abs(shut_s - 120 * 60) < 2, "65 minutes open, then 120 closed"
+drawn = []
+real_text = p.text
+
+
+def note_text(s, text, pos, **more):
+    drawn.append((text, more.get("color", "fg")))
+    return real_text(s, text, pos, **more)
+
+
+def hangar_says(item, online, clock="12h"):
+    """What the hangar widget writes under its first line: [(words, color), ...]."""
+    left = 21.2 * 60 if online else 47.5 * 60
+    app.hangar.state = lambda now=None: {"online": online, "remaining_s": left, "lights": ["green"] * 2 + ["red"] * 3,
+                                         "next_change": at}
+    app.cfg["display"]["clock"] = clock
+    drawn.clear()
+    p.text = note_text
+    try:
+        draw(dict({"type": "hangar"}, **item), "bottom", 0.66, 0.74)
+    finally:
+        del p.text
+    return [d for d in drawn if d[0] not in ("EXEC HANGAR", "ONLINE", "OFFLINE") and not (len(d[0]) == 8 and d[0][2] == d[0][5] == ":")]       # (not the countdown)
+
+
+keep_state, keep_clock = app.hangar.state, app.cfg["display"].get("clock")
+closed = [("OPEN", "dim"), ("9:42-10:47 PM", "info")]
+assert [d for d in hangar_says({}, False) if d in closed] == closed, hangar_says({}, False)
+assert ("21:42-22:47", "info") in hangar_says({}, False, "24h"), "it follows the corner clock's 12 or 24 hours"
+texts = [t for t, _ in hangar_says({}, True)]
+assert texts[-4:] == ["CLOSES", "9:42 PM", "NEXT", "11:42 PM"], ("open: when it closes, and when the next one starts", texts)
+assert ("9:42 PM", "warn") in hangar_says({}, True), "amber for the last half hour, as the countdown is"
+assert [t for t, _ in hangar_says({"times": "next"}, False)][-2:] == ["OPENS", "9:42 PM"]
+assert [t for t, _ in hangar_says({"times": "next"}, True)][-2:] == ["CLOSES", "9:42 PM"]
+for item in ({"times": "none"}, {"times": "none", "lights": False}):
+    assert not any(t in ("OPEN", "OPENS", "CLOSES", "NEXT") for t, _ in hangar_says(item, False) + hangar_says(item, True)), item
+assert [t for t, _ in hangar_says({"lights": False}, False)][-2:] == ["OPEN", "9:42-10:47 PM"], "with or without the lights"
+quiet = {color for item in ({}, {"times": "next"}) for online in (False, True) for text, color in hangar_says(item, online)
+         if text in ("OPEN", "OPENS", "CLOSES", "NEXT") or text[0].isdigit()}
+assert quiet <= {"dim", "info", "warn"} and "fg" not in quiet, ("the times are never the brightest thing on the panel", quiet)
+a = draw({"type": "hangar"}, "bottom", 0.66, 0.74)
+b = draw({"type": "hangar", "times": "none"}, "bottom", 0.66, 0.74)
+assert a.h <= round(S * 0.08) + 2 and abs(a.h - b.h) <= 4, ("it takes the same space as it always has", a, b)
+app.hangar.state, app.cfg["display"]["clock"] = keep_state, keep_clock or "12h"
+print("the exec hangar: the next window, only the next change, or no clock times, always in the same space and never bright")
 assert W.number(3.4e38) is None and W.number(float("nan")) is None and W.number(None) is None and W.number(5) == 5
 print("settings: each one works, and impossible numbers from the game are never shown")
 

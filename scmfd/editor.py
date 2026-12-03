@@ -666,7 +666,7 @@ class Session:
                     widgets={"kinds": {k: v._asdict() for k, v in layout.KINDS.items()},
                              "areas": {k: v._asdict() for k, v in layout.AREAS.items()},
                              "new": {k: layout.new(k) for k in layout.KINDS}, "parts": layout.PARTS,
-                             "server": layout.SERVER_SHOWS, "note_colors": layout.NOTE_COLORS,
+                             "server": layout.SERVER_SHOWS, "hangar_times": layout.HANGAR_TIMES, "note_colors": layout.NOTE_COLORS,
                              "assists": layout.ASSISTS, "usual": self.usual, "default": layout.default(),
                              "max_minutes": layout.MAX_MINUTES, "note_letters": layout.NOTE_LETTERS},
                     situations={k: t for k, (t, _) in SITUATIONS.items()}, view=self.preview.defaults,

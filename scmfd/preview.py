@@ -198,7 +198,8 @@ class Preview:
     def _hangar_state(self, now=None):
         h = self.hangar
         left = h["minutes"] * 60
-        return {"online": h["online"], "remaining_s": left, "lights": list(h["lights"]), "next_change": time.time() + left}
+        now = time.time() if now is None else now
+        return {"online": h["online"], "remaining_s": left, "lights": list(h["lights"]), "next_change": now + left}
 
     # ---- changes from the editor -------------------------------------------------
     def set_panel(self, panel):

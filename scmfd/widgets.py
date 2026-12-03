@@ -357,13 +357,78 @@ def draw_exec_hangar(spot):
     minutes = spot.item.get("minutes")
     closing = hangar_closing(spot.page, st) if minutes is None else hangar.closing_soon(st, minutes)
     lights = spot.item.get("lights", True)
+    times = hangar_times(spot, hg, st, closing)
     word_row(spot.page, spot.s, [("EXEC HANGAR", "off"),
                                  ("ONLINE", "plain") if st["online"] else ("OFFLINE", "soft_alert"),
                                  (hangar.format_countdown(st["remaining_s"]), "soft_warn" if closing else "off")],
-             spot.top + spot.u * 0.022 if lights else spot.y, size=24, width=0.62 * spot.k)
-    if lights:
+             spot.top + spot.u * 0.022 if lights or times else spot.y, size=24, width=0.62 * spot.k)
+    if times:
+        hangar_line(spot, st["lights"] if lights else None, times)
+    elif lights:
         draw_hangar_lights(spot.page, spot.s, st["lights"], spot.top + spot.u * 0.055, spot.u * 0.05, spot.u * 0.02,
                            spot.u * 0.014)
+
+
+def hangar_times(spot, hg, st, closing):
+    """The words for the hangar's second line: [(text, how it's drawn), ...], or [] for none. The times are this PC's
+    clock, 12 or 24 hours as the corner clock is. They're as quiet as the rest of the widget: dim words, and times no
+    brighter than the countdown, amber only when the countdown is."""
+    choice = spot.item.get("times", "window")
+    if choice == "none" or st.get("next_change") is None:
+        return []
+    style = spot.page.app.clock_style
+    open_s, shut_s = hg.lengths()
+    change = st["next_change"]
+    if st["online"]:
+        parts = [("CLOSES", "label"), (hangar.clock(change, style), "amber" if closing else "time")]
+        if choice == "window":
+            parts += [("NEXT", "label"), (hangar.clock(change + shut_s, style), "time")]
+        return parts
+    if choice == "window":
+        return [("OPEN", "label"), (hangar.window(change, change + open_s, style), "time")]
+    return [("OPENS", "label"), (hangar.clock(change, style), "time")]
+
+
+HANGAR_LOOKS = {"label": ("dim", 1.0), "time": ("info", 0.72), "amber": ("warn", 0.85)}      # color, and how much of its brightness
+
+
+def hangar_line(spot, lights, parts):
+    """The hangar's second line: its five lights (if they're on), then the clock times, centred together. The lights
+    are a little narrower than when they have the line to themselves, and the words shrink if they have to."""
+    page, s, p, u = spot.page, spot.s, spot.p, spot.u
+    h, space, room = u * 0.02, p.px(10), spot.S * layout.KINDS["hangar"].width * spot.k
+
+    def fit(w, gap, after, smallest):
+        lights_w = (5 * w + 4 * gap + after) if lights else 0
+        for size in range(20, smallest - 1, -1):
+            text_w = sum(p.measure(text, size)[0] for text, _ in parts) + space * (len(parts) - 1)
+            if lights_w + text_w <= room or size == smallest:
+                return lights_w + text_w <= room, (w, gap, lights_w, size, text_w)
+
+    # the lights give up some width before the words get small
+    fits, best = fit(u * 0.038, u * 0.012, u * 0.03, 18)
+    if not fits:
+        fits, best = fit(u * 0.029, u * 0.009, u * 0.022, 14)
+    w, gap, lights_w, size, text_w = best
+    x = spot.x - (lights_w + text_w) / 2
+    top = spot.top + u * 0.055
+    if lights:
+        for i, light in enumerate(lights):
+            r = pygame.Rect(round(x + i * (w + gap)), round(top), round(w), round(h))
+            if light == "green":
+                p.tile(s, r, color="fg", cut=4)
+            else:
+                p.tile(s, r, color="alert" if light == "red" else "dim", w=2, cut=4)
+            if light in ("green", "red"):
+                page.app.soften(r.inflate(p.px(8), p.px(8)), pages.SOFT_LIGHT)
+        x += lights_w
+    y = top + h / 2 - p.cap_shift(p.px(size))
+    for text, look in parts:
+        color, level = HANGAR_LOOKS[look]
+        r = p.text(s, text, (x, y), size=size, color=color, anchor="midleft")
+        if level < 1:
+            page.app.soften(r, level)
+        x += p.measure(text, size)[0] + space
 
 
 def draw_server(spot):

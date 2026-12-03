@@ -51,7 +51,7 @@ KINDS = {
     "place": Kind("Location", "Who's in charge here, and LANDED", "Place", 0.042, 0.60, 0.004),
     "status": Kind("Zone and air", "Armistice, monitored space, air and temperature", "Place", 0.050, 0.68, 0.0146),
     "vitals": Kind("Health and oxygen", "Works on foot too", "You", 0.092, 0.60),
-    "hangar": Kind("Exec hangar", "Whether it's open, and its countdown", "Timers", 0.080, 0.60),
+    "hangar": Kind("Exec hangar", "Whether it's open, its countdown, and when it opens and closes", "Timers", 0.080, 0.60),
     "server": Kind("Server", "Your server's region, and how long you've been on it", "Timers", 0.034, 0.335, 0.020),
     "stopwatch": Kind("Stopwatch", "Needs a stopwatch button to start and stop it", "Timers", 0.054, 0.26),
     "note": Kind("Note", "Your own words", "Timers", 0.042, 0.0, most=3),
@@ -60,6 +60,9 @@ STATUS_PARTS = {"armistice": "Armistice", "monitored": "Monitored", "air": "Air"
 FLIGHT_PARTS = {"speed": "Speed", "vsi": "Vertical speed", "g": "G"}
 VITALS_PARTS = {"health": "Health", "oxygen": "Oxygen"}
 SERVER_SHOWS = {"both": "Region and time", "region": "Region only", "time": "Time only"}
+# The exec hangar's clock times, on this PC's clock. The first is the usual one.
+HANGAR_TIMES = {"window": "The next window: when it opens and closes", "next": "Only when it next opens or closes",
+                "none": "No clock times"}
 NOTE_COLORS = {"fg": "Main", "info": "Softer", "dim": "Dim"}
 ASSISTS = {"ESP": "ESP", "GSAFE": "G-safe", "LIMIT": "Speed limiter"}
 # How wide each part is at its longest, and the gap between them
@@ -93,8 +96,8 @@ def size_of(item):
         lines = item.get("text", "").split("\n")
         height += 0.034 * (len(lines) - 1)
         width = max(0.10, max(map(len, lines)) * NOTE_LETTER + 0.02)
-    elif name == "hangar" and not item.get("lights", True):
-        height = 0.046
+    elif name == "hangar" and not item.get("lights", True) and item.get("times", "window") == "none":
+        height = 0.046           # just the one line
     elif name == "vitals":
         height = 0.046 * len(parts_of(item))
     elif name in PART_WIDTHS:
@@ -180,6 +183,11 @@ def clean_widget(item):
             raise LayoutError("The hangar's lights must be on or off")
         if not item.get("lights", True):
             out["lights"] = False
+        times = item.get("times", "window")
+        if not isinstance(times, str) or times not in HANGAR_TIMES:
+            raise LayoutError("That isn't something the hangar widget can show")
+        if times != "window":
+            out["times"] = times
         if item.get("minutes") is not None:
             if type(item["minutes"]) is not int or not 0 <= item["minutes"] <= MAX_MINUTES:
                 raise LayoutError(f"The hangar's amber time must be from 0 to {MAX_MINUTES} minutes")

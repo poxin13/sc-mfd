@@ -147,6 +147,10 @@ class HangarStatus:
             self.error = str(e)
             log.warning("hangar schedule download failed, keeping the last one: %s", e)
 
+    def lengths(self):
+        """(seconds it's open each time round, seconds it's closed)."""
+        return self._calc["open"] / 1000, self._calc["close"] / 1000
+
     # ---- status ---------------------------------------------------------------
     def state(self, now=None):
         """{'online': bool, 'remaining_s': float, 'lights': ['green'|'red'|'empty' x5],
@@ -167,6 +171,19 @@ class HangarStatus:
             lights = ["green"] * min(5, i) + ["red"] * max(0, 5 - i)
         return {"online": online, "remaining_s": remaining / 1000, "lights": lights[:5],
                 "next_change": (now_ms + remaining) / 1000}
+
+
+def clock(when, style="12h", meridiem=True):
+    """A time on this PC's clock, as the MFD's corner clock shows it: 9:42 PM, or 21:42."""
+    if style == "24h":
+        return time.strftime("%H:%M", time.localtime(when))
+    return time.strftime("%I:%M %p" if meridiem else "%I:%M", time.localtime(when)).lstrip("0")
+
+
+def window(opens, closes, style="12h"):
+    """When it's open, from and to: 9:42-10:47 PM, 11:42 PM-12:47 AM, or 21:42-22:47."""
+    same = style != "24h" and time.strftime("%p", time.localtime(opens)) == time.strftime("%p", time.localtime(closes))
+    return f"{clock(opens, style, meridiem=not same)}-{clock(closes, style)}"
 
 
 def closing_soon(state, minutes):
