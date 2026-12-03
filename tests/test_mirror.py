@@ -670,7 +670,7 @@ started, real_popen = [], subprocess.Popen
 A.subprocess.Popen = lambda command, **k: started.append((command, k))
 texts = [i.text for i in app.tray_menu()]
 assert texts == [app._status(), "", "Open the editor (panels and settings)", "", f"Turn screen and button lights {'off' if app.power.on else 'on'}", "",
-                 "Restart the MFD app", "Exit"], ("only what you'd do now: settings are in the editor", texts)
+                 f"Check for updates (version {A.__version__})", "Restart the MFD app", "Exit"], ("only what you'd do now: settings are in the editor", texts)
 app.on_tray("editor")
 assert started[-1][0][1:] == ["-m", "scmfd.editor"] and started[-1][1]["cwd"] == str(APP)
 app.on_tray("go-back")

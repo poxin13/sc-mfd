@@ -102,11 +102,12 @@ def draw_warnings(spot):
         p.text(s, "POWERED DOWN", (spot.x, y + p.px(20) if lit else at(0.37)), size=30, color="dim")
         return
     assists = assist_warnings(spot)
+    doors = door_warnings(spot)
     fuel = [("H-FUEL LOW", page.fuel_warning)] if getattr(page, "fuel_warning", None) and not tel.gunner else []
     # decoupled is a normal way to fly, not a fault: a green status that doesn't
     # stop the page saying SYSTEMS NORMAL
     status = [("DECOUPLED", "status")] if tel.power.get("THR") and tel.ifcs.get("CPLD") is False and not tel.gunner else []
-    if not lit and not off and not assists and not fuel:
+    if not lit and not off and not assists and not fuel and not doors:
         p.text(s, "SYSTEMS NORMAL", (spot.x, at(0.37)), size=24, color="dim")
         if status:
             word_row(page, s, status, max(at(0.445), at(0.37) + p.px(36)), size=30)
@@ -114,7 +115,7 @@ def draw_warnings(spot):
     # wrap the powered-off list, 4 per line, so a long one never runs into the side button labels
     faults = [[(" ".join(off[i:i + 4]) + (" OFF" if i + 4 >= len(off) else ""), "fault")]
               for i in range(0, len(off), 4)]
-    draw_rows(spot, cautions, faults, fuel + status + assists)
+    draw_rows(spot, cautions, faults, fuel + doors + status + assists)
 
 
 def draw_rows(spot, cautions, faults, others, keep=0):
@@ -145,6 +146,19 @@ def draw_rows(spot, cautions, faults, others, keep=0):
         word_row(page, s, row, y + h / 2, size=size)
         y += h + p.px(gap)
     return y
+
+
+def door_warnings(spot):
+    """A door that's open (a caution), or doors that are unlocked (softer): one line, and only what the game says.
+    Not in a gunner's seat, where they're the pilot's job, and not if this widget has them switched off."""
+    tel = spot.tel
+    if spot.item.get("doors") is False or tel.gunner:
+        return []
+    if getattr(tel, "doors_open", None) is True:
+        return [("DOORS OPEN", "minor")]
+    if getattr(tel, "doors_locked", None) is False:
+        return [("DOORS UNLOCKED", "soft_warn")]
+    return []
 
 
 def assist_warnings(spot):

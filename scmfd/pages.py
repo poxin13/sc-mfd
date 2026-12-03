@@ -17,9 +17,10 @@ from .render import BASE, EDGE_LINE_PX, inner_edge_point, osb_edge_point
 
 log = logging.getLogger("scmfd.pages")
 
-# Clears a stuck missile warning: the gap button between OSB 20 and 19 (bottom row). It never does
-# anything else, so a late press can't set off a game button, and a game button can't clear a warning.
-MISL_CLEAR_INNER = 16
+# MENU's button (see app.press_osb). While a missile warning is up, on the pages where it would open MENU, it's MISL CLR
+# instead and clears the warning. It's never one of a panel's own buttons, so a late press can't set off a game
+# button, and a game button can't clear a warning.
+MENU_OSB = 18
 
 
 def norm_label(lab):
@@ -97,11 +98,41 @@ def wrap_name(text, width=8):
     return text[:at] + "\n" + text[at + 1:][:width] if at > 0 else text[:width] + "\n" + text[width:][:width]
 
 
+MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+
+
+def day_text(day):
+    """A date from a file as the MFD shows it: 2026-12-02 -> 2 DEC 2026. Nothing if it isn't one."""
+    try:
+        year, month, date = (int(part) for part in day.split("-"))
+        return f"{date} {MONTHS[month - 1]} {year}" if 1 <= month <= 12 and 1 <= date <= 31 else ""
+    except (AttributeError, ValueError):
+        return ""
+
+
+GAME_LETTERS = 22        # as much of a ship's name as fits MENU's GAME row
+
+
+def game_text(running, tel, status):
+    """(words, color) for MENU's GAME row. running: is Star Citizen running (None = Windows can't say). status: how the
+    link to the game's telemetry is, in its own words (see sctelemetry.py)."""
+    if tel.live:
+        return (tel.ship or ("ON FOOT" if tel.on_foot else "RUNNING"))[:GAME_LETTERS], "fg"
+    if running is False or (running is None and status == "WAITING FOR GAME"):
+        return "NOT RUNNING", "dim"
+    if status in ("TELEMETRY OFF IN GAME", "CAN'T READ GAME FILES", "OFF") or status.startswith("ERROR"):
+        return "NO SHIP DATA", "warn"       # the Settings tab's Setup list says why
+    return "WAITING FOR DATA", "fg"         # normal in the game's menus
+
+
 class MenuPage(Page):
-    """Press a panel to open it, or keep it down to put it on the switch position you're on."""
+    """Press a panel to open it, or keep it down to put it on the switch position you're on. Everything here is about
+    the MFD itself: your panels, and the pages for checking and setting it up. (HSIPage and SysPage below are still in
+    the app, but MENU doesn't list them.)"""
     name = "MENU"
-    ITEMS = {1: "HSI", 2: "SYS", 3: "SHIP", 11: "TEST", 12: "CAL", 13: "MAP"}
-    BOOK_ITEMS = {19: "HSI", 20: "SYS", 11: "TEST", 12: "CAL", 13: "MAP"}     # with your panels on the left and top
+    ITEMS = {3: "SHIP", 11: "TEST", 12: "CAL", 13: "MAP", 14: "EDITOR"}
+    BOOK_ITEMS = {11: "TEST", 12: "CAL", 13: "MAP", 14: "EDITOR"}     # with your panels on the left and top
+    SETUP_EVERY_S = 3.0
     SLOTS, MORE = tuple(range(1, 11)), 10
     HOLD_S = 0.8
 
@@ -109,6 +140,7 @@ class MenuPage(Page):
         self.exit_armed_until = -1.0
         self.pressed = None        # [button, panel, when it was pressed]
         self.screen = 0            # which part of a long list is showing
+        self.setup, self.setup_at = self.app.setup_left(), self.app.t      # what's left on the editor's Setup list
 
     def on_leave(self):
         self.pressed = None
@@ -125,7 +157,8 @@ class MenuPage(Page):
 
     def labels(self):
         app = self.app
-        out = {n: (name, name == app.prev_page) for n, name in (self.ITEMS if app.book is None else self.BOOK_ITEMS).items()}
+        # a lit label is the panel that's showing, or MENU itself. Nothing else is ever lit, so nothing looks stuck
+        out = dict(self.ITEMS if app.book is None else self.BOOK_ITEMS)
         if app.book is not None:
             slots, screens = self.slots()
             for n, pid in slots.items():
@@ -150,7 +183,9 @@ class MenuPage(Page):
                 self.screen, self.pressed = (self.screen + 1) % screens, None
                 return
         self.pressed = None
-        if n in items:
+        if items.get(n) == "EDITOR":
+            app.open_editor()             # on the PC, in your browser. MENU stays up
+        elif n in items:
             app.goto(items[n])
         elif n == 15:
             if app.t < self.exit_armed_until:
@@ -158,10 +193,14 @@ class MenuPage(Page):
             else:
                 self.exit_armed_until = app.t + 3.0
                 app.sound_result = "armed"
+        elif n == 18 and app.book is not None:
+            app.goto("SHIP")              # always back to your panel, whichever page you opened last
         elif n == 18 and app.prev_page:
             app.goto(app.prev_page)
 
     def update(self, dt):
+        if self.app.t - self.setup_at >= self.SETUP_EVERY_S:
+            self.setup, self.setup_at = self.app.setup_left(), self.app.t
         if self.pressed is None:
             return
         n, pid, since = self.pressed
@@ -175,32 +214,46 @@ class MenuPage(Page):
     def draw(self, s):
         p, app = self.p, self.app
         S = s.get_width()
-        if app.hangar is not None:
-            draw_hangar(self, s, S * 0.10)
-        p.text(s, f"STAR CITIZEN MFD  V{__version__}", (S / 2, S * 0.40), size=18, color="dim")
-        first, gap = 0.48, 0.052
+        p.text(s, "STAR CITIZEN MFD", (S / 2, S * 0.165), size=26)
+        p.text(s, f"V{__version__}", (S / 2, S * 0.208), size=18, color="dim")
+        # each row: what it is, what it says, its color, and sometimes a smaller line under it (and that line's color)
         if app.book is None:
-            rows = [("PROFILE", f"{app.profile} {app.profile_cfg(app.profile)['name']}")]
+            switch = [("PROFILE", f"{app.profile} {app.profile_cfg(app.profile)['name']}", "fg")]
         else:          # what's on each switch position, with the one you're on brighter
-            first, gap, rows = 0.45, 0.044, []
+            switch = []
             for position, ids in app.book.switch.items():
                 more = f" +{len(ids) - 1}" if len(ids) > 1 else ""
-                rows.append((position, app.book.panels[app.book.current[position]]["name"] + more))
+                switch.append((position, app.book.panels[app.book.current[position]]["name"] + more,
+                               "fg" if position == str(app.profile) else "dim"))
             p.text(s, f"PRESS TO OPEN\nHOLD TO PUT ON {app.profile}", (S / 2, S * 0.81), size=20, color="dim")
-        rows += [
-            ("DATA", app.tel.source),
-            ("MFD", "CONNECTED" if app.hw.mfd else "NOT FOUND"),
-            ("DISPLAY", f"{round(app.brt * 100)}%"),
-            ("LIGHTS", f"{app.lights}%" if app.lights else "OFF"),
+        watch, link = app.game_watch, app.game_tlm
+        about = [
+            ("GAME", *game_text(watch.running if watch is not None else None, app.tel, link.status if link is not None else "OFF")),
+            ("MFD", *(("CONNECTED", "fg") if app.hw.mfd else ("NOT FOUND", "warn"))),
+            ("DISPLAY", f"{round(app.brt * 100)}%", "fg"),
+            ("LIGHTS", f"{app.lights}%" if app.lights else "OFF", "fg"),
         ]
-        y = S * first
-        for k, v in rows:
-            here = app.book is not None and k == str(app.profile)
-            p.text(s, k, (S * 0.28, y), size=20, anchor="midleft", color="fg" if here else "dim")
-            warn = v in ("NOT FOUND",)
-            quiet = app.book is not None and k in app.book.switch and not here
-            p.text(s, v, (S * 0.72, y), size=20, anchor="midright", color="warn" if warn else "dim" if quiet else "fg")
-            y += S * gap
+        ships = app.ship_list
+        if ships.use:          # when the list of ships it's using was made (see ships.py), and whether it's kept up to date
+            made = day_text(ships.ships.made)
+            note = ("UPDATES OFF", "dim") if not ships.update else ("UPDATE CHECK FAILED", "warn") if ships.error else ()
+            about.append(("SHIP LIST", made or "NOT FOUND", "fg" if made else "warn", *note))
+        if self.setup:         # the same list as the editor's Settings tab, while there's something on it
+            more = f"  +{len(self.setup) - 1} MORE" if len(self.setup) > 1 else ""
+            about.append(("SETUP", f"{len(self.setup)} TO DO", "warn", self.setup[0].upper() + more, "dim"))
+        if app.releases.newer:
+            about.append(("UPDATE", f"V{app.releases.newer} AVAILABLE", "warn", "GET IT FROM THE TRAY MENU ON YOUR PC", "dim"))
+        y, gap = S * 0.275, S * 0.042
+        for rows in (switch, about):
+            for key, value, color, *note in rows:
+                here = app.book is not None and key == str(app.profile)
+                p.text(s, key, (S * 0.28, y), size=20, anchor="midleft", color="fg" if here else "dim")
+                p.text(s, value, (S * 0.72, y), size=20, anchor="midright", color=color)
+                y += gap
+                if note:
+                    p.text(s, note[0], (S * 0.72, y - gap * 0.3), size=15, anchor="midright", color=note[1])
+                    y += gap * 0.55
+            y += gap * 0.45          # a little room between the switch and the MFD itself
 
 
 # ---------------------------------------------------------------------------
@@ -466,7 +519,9 @@ class CalPage(Page):
             self.step = self.STEPS[(self.STEPS.index(self.step) + 1) % len(self.STEPS)]
             return
         if n == 13:
-            save_config(cfg)
+            if save_config(cfg) is False:       # still unsaved, so you can try again, or leave to put the old one back
+                app.popup_text("COULDN'T SAVE IT\nTRY AGAIN", 2.5)
+                return
             self.dirty = False
             self.saved = self._current()
             app.popup_text("CALIBRATION SAVED")
@@ -581,7 +636,7 @@ class ShipPage(Page):
 
     @staticmethod
     def button_id(key):
-        """Config key -> button: "4" -> 4 (green), "i4" -> "i4" (black, in a gap). None if unusable."""
+        """Config key -> button: "4" -> 4 (green), "i4" -> "i4" (black, in a gap). None if unusable (18 is MENU)."""
         key = str(key).strip().lower()
         black = key.startswith("i")
         try:
@@ -589,8 +644,8 @@ class ShipPage(Page):
         except ValueError:
             return None
         if black:
-            return f"i{n}" if 1 <= n <= 16 and n != MISL_CLEAR_INNER else None
-        return n if 1 <= n <= 20 and n != 18 else None
+            return f"i{n}" if 1 <= n <= 16 else None
+        return n if 1 <= n <= 20 and n != MENU_OSB else None
 
     def load(self):
         self.binds = {}  # button -> (label, parsed keys or None, name, combo)
@@ -616,7 +671,7 @@ class ShipPage(Page):
         for k, b in self.app.cfg["sc_keys"].get("buttons", {}).items():
             n = self.button_id(k)
             if n is None or not isinstance(b, dict):
-                log.warning("SHIP page: ignoring button %r (18 is MENU, i%d is MISL CLR)", k, MISL_CLEAR_INNER)
+                log.warning("SHIP page: ignoring button %r (18 is MENU)", k)
                 continue
             combos = [str(b.get("keys", ""))]
             if isinstance(b.get("choices"), list) and b["choices"]:
@@ -745,6 +800,10 @@ class ShipPage(Page):
             if tel.live and key and tel.transit_of(key):
                 out[n] = (lab, blink, "warn")      # gear / VTOL moving: blinking amber box
                 continue
+            caution = tel.caution_of(key) if tel.live and key else None
+            if caution:
+                out[n] = (lab, caution == "lit", "warn")   # a door open: an amber box. Doors unlocked: amber words
+                continue
             on = (self.app.stopwatch.running if n in self.actions else
                   self.opens[n] == self.app.panel_id and bool(self.opens[n]) if n in self.opens else
                   bool(tel.live and key and tel.state_of(key)))
@@ -755,8 +814,17 @@ class ShipPage(Page):
                 color = "alert"
             elif self._needs_ship(n) and not on:
                 color = f"{color}:dim" if n in self.normal else "dim"
+            elif n in self.ejects and self.no_eject_seat:
+                color = "dim"          # a hint from the ship list: it still works, in case the list is wrong
             out[n] = (lab, on, color)
         return out
+
+    @property
+    def no_eject_seat(self):
+        """The ship list says the ship you're in has no ejection seat. Only ever a hint: EJECT is dimmed and says so,
+        and still sends its keys."""
+        tel = self.app.tel
+        return bool(tel.live and tel.ship and getattr(tel, "eject_seats", None) == 0)
 
     def labels(self):
         return {n: look for n, look in self._looks().items() if isinstance(n, int)}
@@ -850,12 +918,35 @@ class ShipPage(Page):
     def _use_stopwatch(self, n):
         """Press to start or stop it, and keep it down to reset it. Nothing is ever sent, so this also works
         while the game isn't active."""
+        self.toggle_stopwatch()
+        self.action_down = [n, self.app.t]
+
+    def toggle_stopwatch(self):
+        """Start or stop the stopwatch, and say so."""
         watch = self.app.stopwatch
         self.armed, self.choosing = (None, -9.0), None
         watch.toggle()
         self._say("STOPWATCH STARTED" if watch.running else
                   f"STOPWATCH {hangar.format_countdown(watch.seconds)}", "fg")
-        self.action_down = [n, self.app.t]
+
+    def send_own(self, combo, name):
+        """Keys from one of the MFD's other controls (DAY/NGT, SYM, CONT or GAIN) that you've given keys to. The same
+        rules as a button: only while the game is the active window, and whatever was waiting is cancelled first."""
+        self._end_hold()
+        self.armed, self.choosing, self.action_down = (None, -9.0), None, None
+        if not combo:
+            self._say(f"{name}\nNO KEY SET", "warn")
+            return
+        try:
+            parsed = keys.parse(combo)
+        except ValueError:
+            self._say(f"{name}\nUNKNOWN KEY {combo.upper()}", "alert")
+            return
+        if not self._game_active():
+            self._say("NOT SENT - GAME NOT ACTIVE", "warn")
+            self.history.append((time.time(), f"NOT SENT: {name}", "warn"))
+            return
+        self._send(parsed, combo, name)
 
     def _update_stopwatch(self):
         n, since = self.action_down
@@ -973,7 +1064,12 @@ class ShipPage(Page):
         p.tile(s, word, red, w=2, cut=6)
         lift = p.cap_shift(p.px(size)) if "\n" not in text else 0
         p.text(s, text, (word.centerx, word.centery - lift), size=size, color=red)
-        p.text(s, "PRESS AGAIN", (box.centerx, box.bottom - p.px(30) - p.cap_shift(p.px(26))), size=26, color=red)
+        again, size = "PRESS AGAIN", 26
+        if self.armed[0] in self.ejects and self.no_eject_seat:
+            again = "NO SEAT LISTED - PRESS AGAIN"
+            while size > 16 and p.measure(again, size)[0] > box.w - p.px(40):
+                size -= 1
+        p.text(s, again, (box.centerx, box.bottom - p.px(30) - p.cap_shift(p.px(size))), size=size, color=red)
         # how long is left to press again, as a bar that shrinks
         left = max(0.0, min(1.0, (self.note[2] - self.app.t) / self.CONFIRM_S))
         bar = pygame.Rect(0, 0, round((box.w - p.px(48)) * left), p.px(4))
@@ -1258,18 +1354,3 @@ def draw_hangar_lights(page, s, lights, y, w, h, gap):
             page.app.soften(r.inflate(p.px(8), p.px(8)), SOFT_LIGHT)
 
 
-def draw_hangar(page, s, y0):
-    """Executive hangar (PYAM) status block, like exec.xyxyll.com, starting at y0."""
-    p, hg = page.p, page.app.hangar
-    S = s.get_width()
-    st = hg.state()
-    p.text(s, "EXEC HANGAR", (S / 2, y0), size=24, color="dim")
-    if st["online"]:
-        p.text(s, "ONLINE", (S / 2, y0 + S * 0.057), size=40)
-    else:
-        soft_text(page, s, "OFFLINE", (S / 2, y0 + S * 0.057), 40)
-    p.text(s, f"NEXT {hangar.format_countdown(st['remaining_s'])}", (S / 2, y0 + S * 0.117), size=28,
-           color="warn" if hangar_closing(page, st) else "fg")
-    draw_hangar_lights(page, s, st["lights"], y0 + S * 0.154, S * 0.068, S * 0.028, S * 0.018)
-    if hg.error:
-        p.text(s, "SCHEDULE UPDATE FAILED", (S / 2, y0 + S * 0.205), size=16, color="warn")

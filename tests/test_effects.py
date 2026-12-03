@@ -37,7 +37,8 @@ for n, b in enumerate(panel["buttons"].values()):
     elif not b.get("in_game"):
         b["keys"] = f"ralt+{'abcdefghijklmnopqrstuvwxyz'[n]}"
 panel.pop("preset", None)
-cfg = config._merge(config.DEFAULTS, {"gamelog": {"enabled": False}, "telemetry": {"enabled": False}, "hangar": {"enabled": False}})
+cfg = config._merge(config.DEFAULTS, {"gamelog": {"enabled": False}, "telemetry": {"enabled": False}, "hangar": {"enabled": False},
+                                      "alerts": {"hit": "blink", "missile": "fade"}})       # (test_alerts.py has the other styles)
 P.apply(P.clean(panel), cfg)
 sent = []
 args = types.SimpleNamespace(snapshot="x", window=False, map=False, list=False, verbose=False)

@@ -31,17 +31,22 @@ class InputManager:
         self._settle_until = None
 
     # ---- device detection -------------------------------------------------
-    def is_mfd(self, joy):
+    def is_exactly_mfd(self, joy):
+        """Is this the MFD itself, by its USB IDs?"""
         dev = self.cfg["device"]
-        vid, pid = vidpid(joy)
         try:
             want = (int(str(dev.get("vid", "0")), 16), int(str(dev.get("pid", "0")), 16))
         except ValueError:
-            want = (-1, -1)
-        if (vid, pid) == want:
+            return False
+        return vidpid(joy) == want
+
+    def is_mfd(self, joy):
+        """The MFD itself, or a controller that's only named like one. Other makers' MFDs are named like one too, so
+        the MFD itself always comes first (see process())."""
+        if self.is_exactly_mfd(joy):
             return True
         name = (joy.get_name() or "").upper()
-        return any(str(s).upper() in name for s in dev.get("name_contains", []) if s)
+        return any(str(s).upper() in name for s in self.cfg["device"].get("name_contains", []) if s)
 
     def process(self, ev):
         """Returns a list of ("connected",) / ("disconnected",) /
@@ -54,9 +59,17 @@ class InputManager:
             vid, pid = vidpid(joy)
             log.info("controller added: %r vid=%04X pid=%04X buttons=%d axes=%d",
                      joy.get_name(), vid, pid, joy.get_numbuttons(), joy.get_numaxes())
-            if self.mfd is None and self.is_mfd(joy):
+            if not self.is_mfd(joy):
+                return []
+            if self.mfd is None:
                 log.info("  -> using it as the MFD")
                 self._use(joy, iid)
+            elif self.is_exactly_mfd(joy) and not self.is_exactly_mfd(self.mfd):
+                # Windows listed a controller that's only named like an MFD first. Its buttons must never be this one's.
+                log.info("  -> this is the MFD itself, so it's used instead of %r", self.mfd.get_name())
+                announced = self._settle_until is None
+                self._use(joy, iid)
+                return [("disconnected",)] if announced else []
             return []
         if t == pygame.JOYDEVICEREMOVED:
             self.joys.pop(ev.instance_id, None)
@@ -65,10 +78,10 @@ class InputManager:
             log.info("MFD disconnected")
             announced = self._settle_until is None
             self.mfd = self.mfd_id = self._settle_until = None
-            for iid, joy in self.joys.items():
-                if self.is_mfd(joy):
-                    self._use(joy, iid)
-                    break
+            left = [(iid, joy) for iid, joy in self.joys.items() if self.is_mfd(joy)]
+            for iid, joy in [x for x in left if self.is_exactly_mfd(x[1])] or left[:1]:
+                self._use(joy, iid)
+                break
             return [("disconnected",)] if announced else []
         if (self.mfd is None or self._settle_until is not None
                 or getattr(ev, "instance_id", None) != self.mfd_id):

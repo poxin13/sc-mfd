@@ -15,6 +15,7 @@
       <img src="/icon.svg" alt="" width="26" height="26">
       <h1>MFD panel editor</h1>
     </div>
+    <button type="button" class="setup" id="setup" hidden></button>
     <p class="saved" id="saved" role="status"></p>
     <div class="actions">
       <button type="button" id="undo" title="Undo (Ctrl+Z)">Undo</button>
@@ -33,6 +34,7 @@
           <button type="button" id="mode-edit" aria-pressed="true">Edit buttons</button>
           <button type="button" id="mode-try" aria-pressed="false">Try buttons</button>
         </div>
+        <select class="situation-list" id="situation-list" aria-label="Show the MFD in a situation"></select>
         <p class="playing" id="playing" aria-live="polite"></p>
         <button type="button" class="on-mfd" id="on-mfd" aria-pressed="false" aria-describedby="safe" disabled>Show on MFD</button>
       </div>
@@ -57,6 +59,7 @@
       <div class="tabs" role="tablist" id="tabs">
         <button type="button" role="tab" id="tab-panels" aria-controls="pane" data-tab="panels">Panels</button>
         <button type="button" role="tab" id="tab-button" aria-controls="pane" data-tab="button">Button</button>
+        <button type="button" role="tab" id="tab-keys" aria-controls="pane" data-tab="keys">Keys</button>
         <button type="button" role="tab" id="tab-widgets" aria-controls="pane" data-tab="widgets">Widgets</button>
         <button type="button" role="tab" id="tab-style" aria-controls="pane" data-tab="style">Style</button>
         <button type="button" role="tab" id="tab-colors" aria-controls="pane" data-tab="colors">Colors</button>
@@ -75,7 +78,7 @@
   <div class="stopped" id="stopped" role="alert" hidden>
     <div>
       <h2 id="stopped-title">The editor has closed</h2>
-      <p id="stopped-text">Open it again from the MFD app's tray menu, with <strong>Open the panel editor</strong>. Unsaved changes will still be there.</p>
+      <p id="stopped-text">Open it again from the MFD app's tray menu, with <strong>Open the editor (panels and settings)</strong>. Unsaved changes will still be there.</p>
     </div>
   </div>
   <noscript><p class="safe">This page needs JavaScript.</p></noscript>

@@ -100,7 +100,9 @@ def _powershell(script):
 
 
 def _quoted(text):
-    return "'" + str(text).replace("'", "''") + "'"
+    """Text for a PowerShell script, exactly as it is. PowerShell ends a '...' at any of five marks: the plain ' and
+    the four typographic ones. Each is written twice, which means one of that mark."""
+    return "'" + re.sub("(['‘’‚‛])", r"\1\1", str(text)) + "'"
 
 
 def _command():

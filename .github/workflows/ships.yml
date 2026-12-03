@@ -1,0 +1,38 @@
+# Keeps scmfd/ships.json up to date: once a week, it asks the Star Citizen Wiki's API for every ship, and saves the
+# small list the app uses if anything has changed (a new ship, a new name, different ejection seats). MFD apps that are
+# already installed fetch that file from here, so they learn about new ships without a new SC-MFD.exe.
+# It can also be run by hand from the Actions tab, such as on the day a patch comes out.
+name: Update the ship list
+
+on:
+  schedule:
+    - cron: "17 6 * * 3"       # Wednesdays, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ships:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write          # to save the new list
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262          # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065      # v5.6.0
+        with:
+          python-version: "3.14"
+      - name: Ask the wiki, and check the list the same way the app does
+        run: python packaging/update_ships.py --write
+      - name: Save it, if it changed
+        run: |
+          if git diff --quiet -- scmfd/ships.json; then
+            echo "The ship list hasn't changed."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scmfd/ships.json
+          git commit -m "Ship list: updated from the Star Citizen Wiki"
+          git push

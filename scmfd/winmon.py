@@ -88,7 +88,8 @@ def is_mfd_size(m):
 
 
 def pick_monitor(mons, setting="auto"):
-    """Choose the MFD screen. Returns None when only the main monitor is found."""
+    """Choose the MFD screen, or None if it isn't there. "auto" only ever means a screen of the MFD's own size: any other
+    monitor of yours is left alone, however small it is. A monitor named in config.json is used as it is."""
     if isinstance(setting, int):
         return mons[setting] if 0 <= setting < len(mons) else None
     setting = str(setting or "auto")
@@ -97,11 +98,7 @@ def pick_monitor(mons, setting="auto"):
             if m.device.lower() == setting.lower():
                 return m
         return None
-    for m in mons:
-        if is_mfd_size(m):
-            return m
-    others = sorted((m for m in mons if not m.primary), key=lambda m: m.w * m.h)
-    return others[0] if others else None
+    return next((m for m in mons if is_mfd_size(m)), None)
 
 
 def foreground_window():

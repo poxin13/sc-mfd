@@ -31,12 +31,20 @@ That's all: **SC-MFD.exe** is one program, with nothing else to install.
      `C:\Program Files\Roberts Space Industries\StarCitizen\LIVE`.
    - **The MFD:** its buttons and screen should both say they're connected.
 5. Turn on **Start with Windows** in the same tab, so it's always there.
-6. **Check the keys.** Switch position 1 has an example panel, with keys from one player's Star Citizen binds. In the
-   editor, choose each button and make sure its keys match yours. Positions 2 and 3 start blank.
+6. **Check the keys.** Switch position 1 has an example panel, with keys from one player's Star Citizen binds. The
+   editor's **Keys** tab lists every button's keys: make sure each one matches yours, then say so there. Positions 2
+   and 3 start blank.
+
+A **Setup** button at the top of the editor says how many of these are still to do, and takes you to the list. It goes
+away when there are none.
 
 The MFD's buttons are already mapped and its screen calibrated, because every CarrierAce MFD is the same. If a button
 does the wrong thing, map them again on the MFD with **MENU**, then **MAP**. If the labels don't line up with the
 buttons, use **MENU**, then **CAL**.
+
+**MAP asks before it starts**, and you can always leave it: **BACK** before it starts, and after that, hold any button
+around the screen for 3 seconds (the screen says so at every step, and counts down while you hold). The mapping you
+had is kept until the last step is done.
 
 ## The editor
 
@@ -44,17 +52,19 @@ It works offline, and closes by itself about 10 minutes after you close the page
 
 | Part | What you can do |
 |---|---|
-| **Your panels** | Above the preview, on the MFD's 1/2/3 switch. Click one to edit it, **⇄** to swap it, or **+** to add another. See [Your panels and the switch](#your-panels-and-the-switch). |
+| **Your panels** | Above the preview, on the MFD's 1/2/3 switch. Click one to edit it, **Swap** to put another in its place, or **Add** to add one. See [Your panels and the switch](#your-panels-and-the-switch). |
 | **Edit buttons** | Click a button, or its words on the screen. Change its words, message, keys, type, status light, color and arrow style. Add a preset to an empty button, or make your own. |
+| **Keys** | Every button's keys in one list, to check against your keybinds or change. Click a button's number to open its settings. |
 | **Show it** | Plays what the selected button does. You can keep editing while it plays. |
 | **Try buttons** | Press and hold the buttons. A made-up ship reacts, and you can see what the MFD would send. |
-| **Panels** | Name, copy or delete a panel, add a new one, or put back a deleted one |
+| **Panels** | Name, copy or delete a panel, add a new one, or put back a deleted one. [Back up and restore](#backing-up-and-updating) your whole setup. |
 | **Widgets** | What's in the middle of the screen. [Drag them on the preview](#widgets), or use the arrows. |
 | **Style** | How + and -, button marks and groups look. Each picture is drawn by the app. |
 | **Colors** | Built-in and [your own color sets](#your-own-color-sets), plus preview-only glow and brightness |
 | **Groups** | Which buttons belong together, on any side |
+| **Other controls** | DAY/NGT, SYM, CONT and GAIN, on the MFD's picture where they are on yours. Click one to change what it does. See [Other controls](#other-controls). |
 | **Settings** | The MFD app's own settings, and Setup. See [Settings](#settings). |
-| **Beside the preview** | 20 situations, such as gear and VTOL moving, EJECT, HIT, missile, NAV mode, quantum travel, and each [effect](#effects) |
+| **Beside the preview** | 20 situations (a dropdown above it in a narrow window), such as gear and VTOL moving, EJECT, HIT, missile, NAV mode, quantum travel, and each [effect](#effects) |
 | **Show on MFD** | Shows the preview on the MFD too. See [Show on MFD](#show-on-mfd). |
 
 Every change shows straight away. **Save** keeps it, **Undo** and **Redo** step through changes, and **Discard** goes
@@ -80,9 +90,26 @@ at least one.
 | **MENU, then hold a panel** (about a second) | Puts it on the position you're on, instead of the one that's there now. This works in game too. |
 | **A button that opens a panel** | Opens that panel. It's lit while that panel is showing. |
 
+- **MENU is about the MFD itself.** Around the screen: your panels, **TEST** (every button and the alerts), **CAL**,
+  **MAP**, **EDITOR** (opens the editor in your browser on the PC, as the tray menu does) and **EXIT**. Only two labels
+  are ever lit there: the panel that's showing, and MENU. Pressing MENU again always goes back to your panel. In the
+  middle:
+
+  | Row | What it says |
+  |---|---|
+  | **1, 2, 3** | The panel on each switch position, with the one you're on brighter |
+  | **GAME** | `NOT RUNNING`, `WAITING FOR DATA` (normal in the game's menus), `NO SHIP DATA` (the Setup list says why), `ON FOOT`, or the ship you're in |
+  | **MFD** | Whether its buttons are connected |
+  | **DISPLAY**, **LIGHTS** | The screen's and the button lights' brightness |
+  | **SHIP LIST** | The date of the [ship list](#the-ship-list) in use, with `UPDATES OFF` or `UPDATE CHECK FAILED` under it. Not shown if you've switched the list off. |
+  | **SETUP** | How many things are left on the Settings tab's Setup list, and the first one. Only while there are some. |
+  | **UPDATE** | A [newer version](#app-updates) of the app is available. Only then. |
+- **The MENU label is dim on your panels**, because it's always there and isn't one of the ship's buttons. It's lit
+  while you're in MENU.
 - **Nothing carries over when the panel changes.** Keys being held are let go, and prompts and menus are cancelled, so
   EJECT always asks again. **For the first quarter of a second, the new panel's buttons do nothing**, in case you were
-  still pressing one on the last panel. MENU and MISL CLR always work.
+  still pressing one on the last panel. MENU always works, and so does MISL CLR, which takes MENU's place during a
+  missile warning.
 - **Panels only change by themselves if you've set a position to**, as below, or if you swap or delete the one that's
   showing, such as in the editor.
 - **A button that opens a panel never sends anything**, so it works on foot and while the game isn't active.
@@ -128,7 +155,7 @@ second and a half. Most widgets can be small, normal or large.
 | Widget | What it shows | Settings |
 |---|---|---|
 | **Ship name** | The ship you're flying | |
-| **Warnings** (middle only) | Cautions, systems that are off, low hydrogen, and flight assists that aren't how you usually have them. It uses any spare room. | Which assists are usually on |
+| **Warnings** (middle only) | Cautions, systems that are off, low hydrogen, doors that are open or unlocked, and flight assists that aren't how you usually have them. It uses any spare room. | Which assists are usually on, and whether to warn about doors |
 | **Caution lights**, **Power**, **Flight modes** | All of them, not just problems | |
 | **Flight data** | Speed, vertical speed and G | Which to show |
 | **Heading** | Your heading on a moving scale | |
@@ -143,7 +170,7 @@ second and a half. Most widgets can be small, normal or large.
 
 - **Widgets can't overlap.** Each one stays in its own space, whatever the game sends: long text shrinks or is cut off,
   and impossible numbers show as `--` or not at all. Anything that doesn't fit is refused, with the reason.
-- **Prompts, menus and popups keep their own space**, and nothing wide can go where MISL CLR appears.
+- **Prompts, menus and popups keep their own space.**
 - **Warnings are never hidden without saying so.** If they don't all fit, the most important stay, and it says how many
   more there are, such as `+3 MORE`. HIT and missile borders appear on every panel, with or without this widget.
 - **While Star Citizen isn't running**, Location, Zone and air and Server show nothing from your last session
@@ -153,6 +180,11 @@ second and a half. Most widgets can be small, normal or large.
   Pilot, copilot and crew seats, and seats it doesn't give a role for, are unchanged. The Caution lights, Power and
   Flight modes widgets always show everything. `scmfd.log` has a `crew role` line each time you sit in a different
   kind of seat.
+- **DOORS OPEN** (amber) shows in the Warnings widget while the game says a door is open, and **DOORS UNLOCKED**
+  (softer) while the doors are unlocked. A ship that doesn't say shows neither, and nor does a gunner's seat. A panel's
+  Warnings widget can leave them out. Buttons show it too: one with the **Doors open** status light is lit amber while a
+  door is open, and one with **Doors locked** is lit when they're locked and has amber words while they aren't. The
+  Doors and Port lock presets come with those. The game doesn't say anything about docking ports.
 - **H-FUEL LOW** shows in the Warnings widget when your hydrogen is at 20% or less (amber), or 10% or less (red), from
   the game's own reading. It shows once it's been low for 2 seconds, and goes away above 23%, so it can't flicker. A
   ship that doesn't send a reading never shows it, and neither does a gunner's seat.
@@ -166,6 +198,18 @@ Panels saved before widgets existed get the usual ones, exactly where they were.
 
 Press it to start or stop the stopwatch, and keep it down for a second to reset it. It's lit while it runs. **It never
 sends anything**, so it works on foot and while the game isn't active. Its time is lost if the MFD app closes.
+
+### Other controls
+
+DAY/NGT, SYM, CONT and GAIN each have a usual job: the button lights, the previous or next panel, the glow, and nothing
+(GAIN is spare). Click one on the MFD's picture in the editor, and you can give each direction of it another job instead:
+
+- **Send keys**, with a message of its own. The same rules as a button: only while Star Citizen is the active window.
+- **Show the next or previous panel**, **open a panel**, **start and stop the stopwatch**, or **do nothing**.
+
+They're the same on every panel, and saved straight away. A job of your own only applies while one of your panels is
+showing: on MENU and the other pages, and during Show on MFD, each control does its usual job. The knob and the 1/2/3
+switch can't be changed, so you can always turn the MFD on and off and choose a panel.
 
 ### Your own color sets
 
@@ -193,15 +237,15 @@ the one that's showing. If a panel can't be read, the MFD keeps the version it h
 
 ## Settings
 
-The **Settings** tab has the MFD app's own settings: the screen backlight, button lights and flashing them on HIT and
-missile, turning on and off with Star Citizen, Start with Windows, the startup animation, the [effects](#effects) and
+The **Settings** tab has the MFD app's own settings: the screen backlight, button lights, how the
+[HIT and missile alerts](#hit-and-missile-alerts) look, turning on and off with Star Citizen, Start with Windows, the startup animation, the [effects](#effects) and
 button sounds. They aren't part of a panel, so they're used and saved straight away. They need the MFD app to be
 running, because it checks and saves them itself. The tray menu only has what you'd do now: open the editor, turn the
-screen and lights on or off, restart and exit.
+screen and lights on or off, check for updates, restart and exit.
 
-**Setup**, in the same tab, says what's working: where Game.log is (you can choose it, or a folder with it in), whether
-the game's telemetry is switched on in Windows and sending ship data, and whether the MFD's buttons and screen are
-connected, mapped and calibrated.
+**Setup**, at the top of the same tab, is a list of what's working and what's still to do: the MFD app running, the
+MFD's buttons and screen connected, mapped and calibrated, the game's telemetry switched on in Windows and sending ship
+data, where Game.log is (you can choose it, or a folder with it in), and your keys checked.
 
 ### Star Citizen's telemetry
 
@@ -224,7 +268,72 @@ only show what's in Game.log. The app only ever reads this data, at `127.0.0.1:2
 In the game's menus it says there's no ship data yet, which is normal. To switch it off again, delete the variable the
 same way, then restart the RSI Launcher.
 
-### Sounds, alert lights and messages
+### The ship list
+
+The game names a ship by its class, such as `RSI_Zeus_CL`. The app comes with a list of every ship's usual name and how
+many ejection seats it has, from the community-run [Star Citizen Wiki](https://star-citizen.wiki). It's used for three
+things, and all of them are hints: the list can be out of date or wrong, so nothing is ever stopped because of it.
+
+- **The ship's name:** `RSI ZEUS MK II CL` instead of `RSI ZEUS CL`, on the MFD and in the editor.
+- **EJECT is dimmed** in a ship the list says has no ejection seat, and its warning says `NO SEAT LISTED`. Two presses
+  still send it.
+- **Ships to choose from** in the editor, for the [panels that change by themselves](#panels-that-change-by-themselves).
+  A rule you wrote with the game's own name for a ship still fits.
+
+A ship that isn't in the list works exactly as before. In **Settings**, **Ship list** switches it off altogether, or
+just stops the app checking for a newer list. With checking on, the MFD app fetches one small file when it starts and
+once a day, from this project's own files on GitHub, where it's updated every week from the wiki. It's the same file
+for everyone, so nothing about you or your ship is sent anywhere. The editor never fetches anything. **MENU** on the
+MFD shows the date of the list it's using, as `SHIP LIST`, unless you've switched the list off.
+
+### App updates
+
+The MFD app checks for a newer version of itself when it starts and once a day. When there is one, it says so in three
+places, and that's all it does: **nothing is downloaded or installed.**
+
+- **The tray menu** (right-click the icon by the clock) has a line for it. `Update available: version 1.0.1 (open the
+  download page)` opens this project's releases page in your browser. Otherwise the line says which version you have,
+  and choosing it checks now.
+- **MENU** on the MFD shows an `UPDATE` row.
+- **Settings**, **App updates**, says the same, with a link to the page and a **Check now** button. The switch there
+  stops it checking by itself. The tray menu and **Check now** still work when you ask.
+
+Checking is one small request to GitHub for this project's latest release, the same for everyone, so nothing about you
+or your setup is sent. Only the MFD app does it, never the editor. To update, see
+[Backing up and updating](#backing-up-and-updating).
+
+### HIT and missile alerts
+
+Both are only ever the border of the screen, on every panel, made to be told apart out of the corner of your eye: HIT
+is red and sudden, and a missile warning is orange and keeps going. You choose a style for each in **Settings**, under
+**HIT and missile alerts**:
+
+| HIT border | What it does |
+|---|---|
+| **Strike** (what a new setup has) | One hard flash that dies away when the game's HIT light comes on, and another every 0.9 seconds for as long as it stays on |
+| **Blink** | The whole border blinks four times a second, and for a second and a half after the light goes out |
+| **Double tap** | Two sharp flashes, then quiet until the next one |
+| **Corners** | Only the corners flash twice, then glow |
+
+| Missile border | What it does |
+|---|---|
+| **Spin** (what a new setup has) | Two bright segments circle a dim, steady border |
+| **Fade** | The whole border breathes in and out, about once a second |
+| **Crawl** | Dashes move slowly around the border |
+| **Closing in** | Bars close in on the middle of each side, over a dim border |
+
+- **A missile warning always wins.** While one is up, hits don't show, on the border or the button lights. They show
+  again as soon as it ends or you press MISL CLR (MENU's button says MISL CLR for as long as a missile warning is up,
+  and is MENU again once it's cleared).
+- **Button lights during an alert:** they follow the alert at 25, 50, 75 or 100%, or stay as they are. They flash as
+  HIT's border does, and fade in and out during a missile warning, whichever style its border has: they're one
+  backlight, so nothing can move around them. Choosing a level shows you both. They don't flash while the MFD is off,
+  and the screen's own brightness never changes.
+- **Trying them:** choosing a style shows it straight away, in the editor's preview and on the MFD (which turns on
+  first). **Demo HIT** and **Demo missile** show the ones you have now. The preview's **HIT** and **Missile**
+  situations use your styles too, and so do TEST's buttons on the MFD.
+
+### Sounds and messages
 
 - **Button sounds:** one of five short, military-style sounds (or off), and its volume. Each press of a button around
   the screen makes one sound. Two rising means it's waiting for a second press (EJECT, turning a system off, EXIT in
@@ -232,10 +341,6 @@ same way, then restart the RSI Launcher.
   lower, falling ones mean nothing was sent (the game isn't the active window, or the button has no key that works).
   The buttons under the sound play each of the four. Nothing else ever makes a sound: not alerts, the knob, rockers or
   switches. If the sound device doesn't work, the buttons still do, and the Settings tab says so.
-- **Flash the button lights on HIT and missile:** off, or 25, 50, 75 or 100%. HIT blinks with the screen's border, and
-  a missile fades in and out with it until the warning ends or you press MISL CLR. Choosing a level shows you both.
-  **Test HIT** and **Test missile** show a whole alert, border too, and turn the MFD on first. The lights don't flash
-  while the MFD is off, and the screen's own brightness never changes.
 - **Screen backlight:** the screen's own brightness steps. This MFD's screen has 9, from 1 (dimmest) to 9 (brightest).
 - **EJECT:** the first press shows a big warning that nothing covers, until you press again or it times out.
 - **REFUEL COMPLETE** pops up for 4 seconds when Landing Services has finished refuelling, from the game's own
@@ -273,15 +378,35 @@ It runs in the tray, and its menu has **Open the editor (panels and settings)**.
   turning it on replaces one that starts another copy of the MFD app.
 - **Only one MFD app can run at a time**, so one press can never be handled by both.
 - **Restart the MFD app**, in the tray menu, starts a new copy that closes the old one first.
+- **The tray menu's version line** says when a [newer version](#app-updates) is available, and opens its download page.
 - **To update**, exit it from the tray menu, replace `SC-MFD.exe` with the new one, and run it. Your `my-setup` folder
-  stays as it is.
+  stays as it is. See [Backing up and updating](#backing-up-and-updating).
 - The first time it or the editor starts, it puts the example panel on switch position 1, with blank ones on 2 and 3.
-  MENU's HSI and SYS pages are on the bottom buttons, to make room for your panels.
+
+## Backing up and updating
+
+**A new version never changes your panels or settings.** Everything of yours is in `my-setup`, which the program only
+adds to. The example panel is only put on switch position 1 the very first time, when there's no setup yet. If a new
+version comes with a newer example panel, you can add it as a panel of its own: **Panels**, **Add a panel**, **The
+example panel**.
+
+**A backup** is one file with all your saved panels, what's on the switch, the panels that change by themselves, the
+other controls, your color sets, and the Settings tab's settings. In the editor's **Panels** tab:
+
+- **Save a backup file** saves it through your browser, usually to Downloads. Changes you haven't saved yet aren't in it.
+- **Restore from a backup file** shows what's in the file first, then replaces your setup with it when you say so.
+  - All of the file is checked before anything changes. A file that isn't right is refused.
+  - What you had is kept first, as a backup of its own in `my-setup\older`. Restoring that file puts it back.
+  - A panel the backup doesn't have goes to **Recently deleted**.
+  - The settings are given to the MFD app, which checks each one. If it isn't running, they're left as they are.
+
+Nothing about one PC is in a backup: not where Game.log is, the screen's backlight, Start with Windows, the button
+mapping or the calibration. So a backup from one PC works on another. Copying the whole `my-setup` folder works too.
 
 ## Behavior can't be edited away
 
-A panel file only holds settings, never code. What a button *does* is part of the app. Any button with the gear or
-VTOL status light blinks amber while it moves (except in quantum travel), whatever its words, colors or style. Presets
+A panel file only holds settings, never code. What a button *does* is part of the app. Any button with the gear, VTOL
+or ship transform status light blinks amber while it moves (except in quantum travel), whatever its words, colors or style. Presets
 set up the rest: for example, EJECT always needs two presses. **Presets never come with keys**, because everyone's are
 different. The example panel does have them, so check each one against your binds.
 
@@ -297,13 +422,15 @@ changing it. If the switch was just changed somewhere else, the editor shows you
 | `panels\` | Your saved panels, one file each. `ship.json` is the first. | editor |
 | `switch.json` | Which panels are on each switch position | editor and MFD app |
 | `auto.json` | The panel each position shows by itself, for each situation | editor |
+| `controls.json` | What DAY/NGT, SYM, CONT and GAIN do, for any that don't do their usual job | editor |
 | `colors.json` | Your own color sets | editor |
 | `original\ship.json` | The panel you started with, if it came from older settings. It's never changed. | once |
 | `older\` | The last 20 saved versions of each panel, deleted panels, and copies of any files that couldn't be read | either one |
 | `drafts\` | Changes you haven't saved yet, one file for each panel | editor |
-| `editor-settings.json` | The joystick shade | editor |
+| `editor-settings.json` | The joystick shade, and whether you've checked your keys | editor |
 | `config.json` | Everything that isn't part of a panel, such as calibration and power settings | MFD app |
 | `state.json` | Brightness, glow, button lights, and the last panel used on each switch position | MFD app |
+| `ships_cache.json` | A newer [ship list](#the-ship-list) than the one the app came with, once it has fetched one | MFD app |
 | `scmfd.log`, `editor.log` | What each program did last time it ran. Opening the editor again doesn't erase its log. | each one |
 
 If a panel can't be read when a program starts, its newest readable older version is used, and the unreadable file is kept.
@@ -331,21 +458,33 @@ scmfd/
   widgets.py    draws the widgets
   panel.py      the panel format: checking, presets, warnings, color sets, and all the files above
   presets.json  the presets
+  ships.py, ships.json    the ship list: each ship's usual name and ejection seats, as hints
+  release.py    is there a newer version of the app? It only ever says so
+  alerts.py     the styles of the HIT and missile alerts: what each one draws, and when
   styles.py     the style choices
   sounds.py     the optional button sounds, made in code (there are no sound files)
   web/          the page
   (the rest)    the MFD app
   launch.py     SC-MFD.exe's front door: the MFD app, or with --editor the editor
   example_panel.json    the panel a new setup starts with
-packaging/      how SC-MFD.exe is built (sc-mfd.spec), and its icon
-.github/workflows/release.yml    builds SC-MFD.exe on GitHub for each version tag
-tests/          run each with python
+packaging/      how SC-MFD.exe is built (sc-mfd.spec), and its icon. update_example.py makes the example panel the
+                same as the one in your own my-setup, and update_ships.py makes the ship list from the wiki
+.github/workflows/ships.yml      runs update_ships.py every week, and saves the list if it changed
+.github/workflows/release.yml    runs every test, then builds SC-MFD.exe on GitHub for each version tag
+.github/workflows/tests.yml      runs every test on each push
+tests/          python tests/run_all.py runs them all (about 4 minutes), or run one with python
   test_panel.py, test_preview.py, test_editor.py    panels and the editor
+  test_config.py    config.json and state.json that are damaged, busy or have the wrong things in them
+  test_telemetry.py    fuel as 0 to 1 or a percentage, and a game whose message format can't be read
   test_library.py   your library, the switch, broken files, and two programs changing things at once
   test_panels.py    changing panels on the MFD: nothing carries over, SYM, MENU, and buttons that open a panel
+  test_menu.py      MENU: what it lists and shows, which labels are lit, EDITOR, and getting in and out of MAP
+  test_release.py   checking for updates: what counts as newer, the tray menu and the Settings tab
   test_editor_panels.py    the editor with several panels, and changes made on the MFD at the same time
   test_widgets.py   widgets never draw outside their own space, and the stopwatch never sends anything
   test_crew.py      no pilot warnings in a gunner's seat
+  test_devices.py   which controller and which screen are the MFD's, with other MFDs and monitors connected
+  test_alerts.py    the HIT and missile alert styles, the lights following them, and a missile always winning
   test_sounds.py, test_alert_lights.py, test_fuel.py    button sounds, flashing the button lights and the
                     screen backlight, and H-FUEL LOW and REFUEL COMPLETE
   test_restart.py   restarting: closing the MFD app that's running, and only ever an MFD app
@@ -358,6 +497,10 @@ tests/          run each with python
   test_eject.py     EJECT's big warning, and SIGNAL LOST after it
   test_effects.py   the effects: dimming, the data link, the ship's power and death
   test_auto_panels.py    panels that change by themselves, from the game's telemetry to the editor's tables
+  test_controls.py  DAY/NGT, SYM, CONT and GAIN: their usual jobs, and the ones you give them
+  test_doors.py     doors open or unlocked: the warnings, and the buttons that show it
+  test_ships.py     the ship list: names, the EJECT hint, keeping it up to date, and the Ship transform button
+  test_backup.py    saving a backup, restoring it on another setup, and files that aren't right
   test_update.py    a newer editor replacing an older one
   check_my_panel.py    for the author: compares a panel that's been through the editor with a private record of
                        an earlier version, then again with a library, after showing other panels
@@ -385,13 +528,22 @@ py -m venv .venv
 .venv\Scripts\python -m PyInstaller packaging\sc-mfd.spec
 ```
 
-The program is in `dist\`. To publish a version, push a tag such as `v1.0.0`: GitHub builds `SC-MFD.exe`, checks that it
-starts, and puts it on a new release. Running the workflow from the Actions tab builds it without a release.
+The program is in `dist\`. To publish a version, push a tag such as `v1.0.0`: GitHub runs every test, builds
+`SC-MFD.exe`, checks that it starts, and puts it on a new release. Running the workflow from the Actions tab builds it
+without a release. GitHub always builds with the versions in `packaging\tested-versions.txt`, which are the ones the
+tests were last run with.
 
 ## Ideas for later
 
 - Signing SC-MFD.exe, so Windows doesn't warn about it
-- A use for GAIN
+- A ship data widget (speeds, cargo, shields), from the ship list. It needs care: some ships are modular, so what the
+  list says isn't always what your ship has.
+- A flicker like the one for sitting down, when you engage the quantum drive and the jump starts (or at least while
+  you're in quantum travel itself, never just for switching to NAV mode). It waits for the game's telemetry to report
+  that: today's only shows NAV mode, and the MFD doesn't guess.
+- The HSI (compass) and SYS (every system at once) pages. They're still in the app (`HSIPage` and `SysPage` in
+  `pages.py`), but MENU doesn't list them: the HSI has no waypoints to show until the game sends them, and the widgets
+  already show what SYS did.
 - Styles for location and status, temperature and alert borders
 - Choosing where widgets go from left to right (they're always centered)
 - Finding your keys from Star Citizen's keybinds (it will only ever read them)

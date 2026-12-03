@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from . import keys, layout, situation, styles
+from .effects import NAMES as EFFECTS
 from .config import DATA, DEFAULTS, load_config, save_config
 from .pages import ShipPage
 
@@ -30,6 +31,8 @@ PRESET = {p["id"]: p for p in PRESETS}
 STATES = {
     "gear": ("Landing gear", ["Lit when the gear is down", "Blinks amber while it moves, but never in quantum travel"]),
     "vtol": ("VTOL", ["Lit when VTOL is on", "Blinks amber while it moves, but never in quantum travel"]),
+    "transform": ("Ship transform", ["Lit when the game says it's deployed, such as wings unfolded",
+                                     "Blinks amber while it moves, but never in quantum travel"]),
     "weapons": ("Weapons", ["Lit when the weapons have power"]),
     "engines": ("Thrusters", ["Lit when the thrusters have power"]),
     "shields": ("Shields", ["Lit when the shield generators and emitters both have power"]),
@@ -37,7 +40,8 @@ STATES = {
     "power_all": ("All power", ["Lit when every system has power"]),
     "lights": ("Headlights", ["Lit when the headlights are on"]),
     "light_amp": ("Light amplification", ["Lit when light amplification is on"]),
-    "doors_locked": ("Doors locked", ["Lit when the doors are locked"]),
+    "doors_locked": ("Doors locked", ["Lit when the doors are locked", "Its words turn amber while they're unlocked"]),
+    "doors_open": ("Doors open", ["Lit amber while a door is open"]),
     "staggered_fire": ("Staggered fire", ["Lit when staggered fire is on"]),
     "landed": ("Landed", ["Lit when you've landed"]),
 }
@@ -63,7 +67,8 @@ STARTER = {
     "1": "weapons_up", "i1": "weapons", "2": "weapons_down", "i2": "thrusters_up", "3": "thrusters", "i3": "thrusters_down",
     "4": "shields_up", "i4": "shields", "5": "shields_down", "6": "flight_ready", "7": "power_all", "9": "accept",
     "10": "atc", "11": "gear", "i9": "vtol", "12": "dock", "13": "headlights", "i11": "light_amp", "i12": "port_lock",
-    "15": "doors", "16": "repair", "17": "eject", "19": "stagger", "20": "turrets"}
+    "15": "doors", "16": "repair", "17": "eject", "19": "transform", "i16": "stagger", "20": "turrets"}
+STARTER_WORDS = {"i16": "STG"}       # STAG FIRE's usual words are too wide for a black button between two others
 STARTER_GROUPS = [["1", "2"], ["i2", "i3"], ["4", "5"], ["11", "12"], ["13", "i11"]]
 EXAMPLE = Path(__file__).with_name("example_panel.json")
 
@@ -89,14 +94,16 @@ def _text(value, what, where, longest, lines=1):
     if not isinstance(value, str):
         raise PanelError(f"{what} must be text", where)
     parts = [" ".join(part.split()) for part in value.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
-    text = "\n".join(parts).strip("\n")
+    # In capitals before it's measured: some letters are longer that way (the German sharp s becomes SS), and what's
+    # kept must always be readable again.
+    text = "\n".join(parts).strip("\n").upper()
     if text.count("\n") >= lines:
         raise PanelError(f"{what} can have {lines} line{'' if lines == 1 else 's'} at most", where)
     if any(len(part) > longest for part in text.split("\n")):
         raise PanelError(f"{what} can have {longest} letters{' on each line' if lines > 1 else ''} at most", where)
     if not all(c.isprintable() or c == "\n" for c in text):
         raise PanelError(f"{what} has a character that can't be shown", where)
-    return text.upper()
+    return text
 
 
 def _combo(value, where):
@@ -191,8 +198,8 @@ def _side(bid):
     return "LTRB"[(bid - 1) // 5], (bid - 1) % 5
 
 
-# MENU and MISL CLR are always on the bottom row, and are never in a group
-FIXED_SPOTS = (_side(18), _side("i16"))
+# MENU is always on the bottom row, and is never in a group (during a missile warning, it's MISL CLR)
+FIXED_SPOTS = (_side(18),)
 
 
 def _around(key):
@@ -213,8 +220,8 @@ def clean(data):
     for key, b in buttons.items():
         bid = ShipPage.button_id(key)
         if bid is None or button_key(bid) != key:
-            raise PanelError(f"Button {str(key)[:8]!r} can't be used" if key not in ("18", "i16") else
-                             "MENU and MISL CLR can't be changed", f"button {str(key)[:8]}")
+            raise PanelError(f"Button {str(key)[:8]!r} can't be used" if key != "18" else
+                             "MENU can't be changed", f"button {str(key)[:8]}")
         out["buttons"][key] = clean_button(b, f"button {key}")
     # always in order around the MFD, because browsers can change it
     out["buttons"] = dict(sorted(out["buttons"].items(), key=lambda item: _around(item[0])))
@@ -236,7 +243,7 @@ def clean(data):
         pair = pair if k0 < k1 else pair[::-1]
         low, high = min(k0, k1), max(k0, k1)
         if any(s == s0 and low <= k <= high for s, k in FIXED_SPOTS):
-            raise PanelError("A group can't include MENU or MISL CLR", "groups")
+            raise PanelError("A group can't include MENU", "groups")
         if any(s == s0 and low <= b and a <= high for s, a, b in taken):
             raise PanelError("Two groups can't share a button", "groups")
         taken.append((s0, low, high))
@@ -290,10 +297,64 @@ def clean_set_name(name):
     return name
 
 
+# The MFD's other controls, and what each one usually does. Any of them can be given another job instead (controls.json).
+# The knob and the 1/2/3 switch aren't here: they always turn the MFD on and off, and choose the panel.
+CONTROLS = {
+    "mode_day": ("DAY", "button lights brighter"),
+    "mode_ngt": ("NGT", "button lights dimmer"),
+    "sym_up": ("SYM up", "the previous panel"),
+    "sym_down": ("SYM down", "the next panel"),
+    "cont_up": ("CONT up", "more glow"),
+    "cont_down": ("CONT down", "less glow"),
+    "gain_up": ("GAIN up", "nothing (it's spare)"),
+    "gain_down": ("GAIN down", "nothing (it's spare)"),
+}
+JOBS = {"keys": "Send keys", "panel_next": "Show the next panel", "panel_prev": "Show the previous panel", "open": "Open a panel",
+        "stopwatch": "Start and stop the stopwatch", "nothing": "Do nothing"}
+
+
+def clean_control(job, where="controls"):
+    """What a control does instead of its usual job, with only known settings, or a PanelError."""
+    if not isinstance(job, dict) or not isinstance(job.get("does"), str) or job["does"] not in JOBS:
+        raise PanelError("That isn't something a control can do", where)
+    out = {"does": job["does"]}
+    if out["does"] == "keys":
+        out["keys"] = _combo(job.get("keys", ""), where)
+        name = _text(job.get("name", ""), "The message", where, MAX_NAME)
+        if name:
+            out["name"] = name
+    elif out["does"] == "open":
+        opens = job.get("panel", "")
+        if opens != "" and not is_id(opens):
+            raise PanelError("That isn't a panel", where)
+        out["panel"] = opens
+    return out
+
+
+def clean_controls(data):
+    """{control: what it does instead of its usual job}, or a PanelError. A control that isn't there does its usual job."""
+    if not isinstance(data, dict) or not all(isinstance(k, str) and k in CONTROLS for k in data):
+        raise PanelError("That isn't one of the MFD's controls", "controls")
+    return {k: clean_control(data[k], f"control {k}") for k in CONTROLS if data.get(k) is not None}
+
+
+def tidy_controls(rules):
+    """What the controls do, from a file. Anything that isn't right is left out, so that control does its usual job."""
+    out = {}
+    for control in CONTROLS:
+        try:
+            if isinstance(rules, dict) and rules.get(control) is not None:
+                out[control] = clean_control(rules[control])
+        except PanelError:
+            continue
+    return out
+
+
 def starter():
     """A new panel with the usual buttons, but no keys."""
     return clean({"format": FORMAT, "name": "SHIP", "groups": copy.deepcopy(STARTER_GROUPS),
-                  "buttons": {k: dict(copy.deepcopy(PRESET[p]["button"]), preset=p) for k, p in STARTER.items()}})
+                  "buttons": {k: dict(copy.deepcopy(PRESET[p]["button"]), preset=p, **({"label": STARTER_WORDS[k]} if k in STARTER_WORDS else {}))
+                              for k, p in STARTER.items()}})
 
 
 def example():
@@ -544,6 +605,8 @@ class Store:
     switch.json         the panels on each switch position. Both the editor and the MFD app change this.
     auto.json           for each switch position, the panel it shows by itself in each situation (the editor
                         changes this, and the MFD app only reads it)
+    controls.json       what DAY/NGT, SYM, CONT and GAIN do, for any that don't do their usual job (the editor
+                        changes this, and the MFD app only reads it)
     drafts/<id>.json    changes you haven't saved yet
     original/ship.json  the panel you started with, which is never changed
     older/              each panel's last 20 saved versions, deleted panels, and any file that couldn't be read
@@ -555,6 +618,7 @@ class Store:
         self.original_path = self.folder / "original" / "ship.json"
         self.switch_path = self.folder / "switch.json"
         self.auto_path = self.folder / "auto.json"
+        self.controls_path = self.folder / "controls.json"
         self.sets_path = self.folder / "colors.json"
         self.path = self.file(FIRST)
 
@@ -821,6 +885,25 @@ class Store:
         _write(self.auto_path, {"format": FORMAT, "positions": positions})
         return positions
 
+    # ---- the MFD's other controls
+    def controls(self):
+        """What each of the MFD's other controls does instead of its usual job. A missing or unreadable file means
+        they all do their usual jobs, and anything in it that isn't right is left out."""
+        try:
+            data = json.loads(_retry(lambda: self.controls_path.read_text(encoding="utf-8")))
+        except FileNotFoundError:
+            return {}
+        except ValueError as e:
+            log.warning("controls.json couldn't be read (%s).%s", e, self._keep_unreadable(self.controls_path))
+            return {}
+        return tidy_controls(data.get("controls") if isinstance(data, dict) else None)
+
+    def save_controls(self, rules):
+        """Save what the controls do. Anything that isn't right is refused."""
+        rules = clean_controls(rules)
+        _write(self.controls_path, {"format": FORMAT, "controls": rules})
+        return rules
+
     # ---- color sets and the original
     def load_sets(self):
         """(your color sets, a message if something went wrong)"""
@@ -847,3 +930,67 @@ class Store:
         panel = from_settings(cfg)
         _write(self.original_path, panel)
         return panel
+
+
+# ---- a backup: your whole setup in one file, to keep somewhere safe or take to another PC ---------------
+BACKUP = 1
+# The Settings tab's settings that go in a backup, as the MFD app names them (see App.settings_state). Nothing about
+# this PC is in one: not where Game.log is, the screen's backlight, or whether the app starts with Windows.
+BACKUP_SETTINGS = ("auto", "off_after", "wake", "lights", "flash", "animation", "signal_lost", "effects", "auto_panels",
+                   "sound", "volume", "alert_hit", "alert_missile")
+
+
+def backup_commands(settings):
+    """A backup's settings, as what the Settings tab would ask the MFD app for. Anything that isn't right is left
+    out, and the MFD app checks each one again, as it always does."""
+    if not isinstance(settings, dict):
+        return []
+    out = []
+    for key, command in (("auto", "auto"), ("animation", "animation"), ("signal_lost", "signal-lost"), ("auto_panels", "auto-panels")):
+        if isinstance(settings.get(key), bool):
+            out.append(f"{command}:{'on' if settings[key] else 'off'}")
+    for key, command in (("off_after", "off_after"), ("wake", "wake"), ("lights", "lights"), ("flash", "flash"), ("volume", "sound-volume")):
+        if type(settings.get(key)) is int and 0 <= settings[key] <= 100000:
+            out.append(f"{command}:{settings[key]}")
+    effects = settings.get("effects")
+    for name in EFFECTS:
+        if isinstance(effects, dict) and isinstance(effects.get(name), bool):
+            out.append(f"effect:{name}:{'on' if effects[name] else 'off'}")
+    for key, command in (("sound", "sound"), ("alert_hit", "alert-hit"), ("alert_missile", "alert-missile")):
+        if isinstance(settings.get(key), str) and re.fullmatch(r"[a-z]{1,12}", settings[key]):
+            out.append(f"{command}:{settings[key]}")
+    return out
+
+
+def clean_backup(data):
+    """Everything in a backup file, checked, or a PanelError. Its panels and color sets must all be right. The switch,
+    the rules and the controls are tidied as they are when their own files are read: what isn't right is left out."""
+    if not isinstance(data, dict) or "sc_mfd_backup" not in data:
+        raise PanelError("That isn't an SC MFD backup file", "backup")
+    if type(data["sc_mfd_backup"]) is not int or data["sc_mfd_backup"] != BACKUP:
+        raise PanelError("This backup was made by a different version of the app", "backup")
+    raw = data.get("panels")
+    if not isinstance(raw, dict) or not raw:
+        raise PanelError("This backup has no panels in it", "backup")
+    if len(raw) > MAX_PANELS:
+        raise PanelError(f"This backup has more than {MAX_PANELS} panels", "backup")
+    found = {}
+    try:
+        for pid, panel in raw.items():
+            if not is_id(pid):
+                raise PanelError("its name in the file isn't one a panel can have")
+            found[pid] = clean(panel)
+        original = clean(data["original"]) if data.get("original") is not None else None
+    except PanelError as e:
+        raise PanelError(f"A panel in this backup can't be used ({e})", "backup") from None
+    ids = sorted(found, key=_order)
+
+    def words(value):
+        return "".join(c for c in str(value if isinstance(value, str) else "")[:40] if c.isprintable())
+
+    return {"panels": {pid: found[pid] for pid in ids}, "original": original,
+            "switch": Store.tidy_switch({"positions": data.get("switch")}, ids),
+            "auto": Store.tidy_auto({"positions": data.get("auto")}, ids),
+            "controls": tidy_controls(data.get("controls")), "colors": clean_sets(data.get("colors", [])),
+            "editor": data["editor"] if isinstance(data.get("editor"), dict) else {},
+            "commands": backup_commands(data.get("settings")), "made": words(data.get("made")), "app": words(data.get("app"))}

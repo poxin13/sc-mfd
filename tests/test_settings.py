@@ -150,6 +150,26 @@ ask("backlight:7")
 assert app.backlight == 7 and mirror.sent[-1]["backlight"] == 7 and len(mirror.sent[-1]["backlight_levels"]) == 9
 print("the Settings tab's choices are used and saved: power, lights, flash, animation, sounds, Start with Windows, backlight")
 
+# ---- the ship list: you choose whether it's used, and whether the app looks for a newer one
+ships = app.settings_state()["ships"]
+assert ships["use"] is True and ships["update"] is True and ships["count"] >= 100 and ships["made"], ships
+assert not app.ship_list.network and app.ship_list._thread is None, "here, as in any preview, it never uses the internet"
+assert app.ship_list.find("ANVL_Arrow_200000439556") is not None
+for command in ("ships:off", "ships-update:off", "ships:on", "ships-update:on"):
+    assert A.editor_may_ask(command), command
+app.on_tray("ships:off")
+assert saved[-1]["ships"] == {"enabled": False, "update": True} and app.settings_state()["ships"]["use"] is False
+assert app.ship_list.find("ANVL_Arrow_200000439556") is None, "switched off: every ship is simply unknown, and named as before"
+app.on_tray("ships-update:off")
+assert saved[-1]["ships"] == {"enabled": False, "update": False} and app.settings_state()["ships"]["update"] is False
+for junk in ("ships:", "ships:maybe", "ships-update:1"):
+    app.on_tray(junk)
+assert app.cfg["ships"] == {"enabled": False, "update": False}
+app.on_tray("ships:on")
+app.on_tray("ships-update:on")
+assert app.cfg["ships"] == {"enabled": True, "update": True} and app.ship_list.find("ANVL_Arrow_200000439556") is not None
+print("the ship list: used or not, and kept up to date or not, as you choose")
+
 # ================================================================ odd ones never change anything, or stop the app
 before = mirror.sent[-1]
 junk = ["auto:maybe", "auto:ON", "off_after:0", "off_after:1441", "off_after:abc", "off_after:", "off_after:-5", "off_after:5.5",

@@ -4,8 +4,8 @@
 const $ = (id) => document.getElementById(id);
 const SIDES = { L: "Left side", T: "Top row", R: "Right side", B: "Bottom row" };
 const FIXED = {
-  18: ["MENU", "MENU is always here, so you can always leave a panel. It lists all your panels. On the MFD, press one to open it, or hold it to put it on the switch position you're on."],
-  i16: ["MISL CLR", "This button only appears during a missile warning. It clears the warning, and never does anything else."],
+  18: ["MENU", "MENU is always here, so you can always leave a panel. It lists all your panels. On the MFD, press one to open it, or hold it to put it on the switch position you're on. "
+    + "During a missile warning this button is MISL CLR instead: it clears the warning, and then it's MENU again."],
 };
 
 // The key is in the address only until the page has read it.
@@ -353,6 +353,7 @@ function buildMfd() {
     node.addEventListener("keyup", (e) => letGo(`key ${e.key}`));
     $("mfd").append(node);
   }
+  buildBezel();
   $("glass").addEventListener("pointerdown", startDrag);
   $("glass").addEventListener("click", (e) => {
     if (mode !== "edit" || tab === "widgets") return;
@@ -439,11 +440,12 @@ function showKeys() {
 
 // ---- situations and messages ---------------------------------------------------------------
 function buildSituations() {
+  const show = (situation) => post("/api/show", { situation }).catch(report);
   for (const [id, title] of Object.entries(info.situations)) {
-    $("situations").append(el("button", {
-      type: "button", data: { id }, on: { click: () => post("/api/show", { situation: id }).catch(report) },
-    }, title));
+    $("situations").append(el("button", { type: "button", data: { id }, on: { click: () => show(id) } }, title));
+    $("situation-list").append(el("option", { value: id }, title));       // the same choices, for narrow windows
   }
+  $("situation-list").addEventListener("change", (e) => show(e.target.value));
 }
 
 // what the MFD app says about showing the preview
@@ -488,6 +490,7 @@ function showStatus() {
   for (const node of $("situations").children) {
     node.setAttribute("aria-pressed", String(!status.demo && node.dataset.id === status.situation));
   }
+  if (document.activeElement !== $("situation-list")) $("situation-list").value = status.situation;
   const demo = $("pane").querySelector('[data-name="demo"]');
   if (demo) demo.textContent = status.demo === selected ? "Stop" : "Show it";
   if (mode === "try" && status.sent_count !== shownSent) showSent();
@@ -511,6 +514,8 @@ function showAround() {
     node.disabled = missing;
     node.title = missing ? "This needs a matching button with a key" : "";
   }
+  for (const option of $("situation-list").options) option.disabled = !now.can_show.includes(option.value);
+  showControls();
   $("notes").hidden = !notes.length;
   $("notes-title").textContent = `${notes.length} thing${notes.length === 1 ? "" : "s"} to check`;
   $("notes-list").replaceChildren(...notes.map((n) => el("li", {}, button(n.text, () => goTo(n.where)))));
@@ -564,7 +569,9 @@ function draw() {
     node.tabIndex = open ? 0 : -1;
     if (open) pane.setAttribute("aria-labelledby", node.id);
   }
-  const parts = mode === "try" ? tryPane() : { panels: panelsPane, button: buttonPane, widgets: widgetsPane, style: stylePane, colors: colorsPane, groups: groupsPane, settings: settingsPane }[tab]();
+  if (tab === "controls") pane.removeAttribute("aria-labelledby");       // (it has no tab: it opens from the controls on the MFD)
+  pane.ariaLabel = tab === "controls" ? "Other controls" : null;
+  const parts = mode === "try" ? tryPane() : { panels: panelsPane, button: buttonPane, keys: keysPane, controls: controlsPane, widgets: widgetsPane, style: stylePane, colors: colorsPane, groups: groupsPane, settings: settingsPane }[tab]();
   pane.replaceChildren(...parts.filter(Boolean));
   pane.dataset.shows = `${mode} ${tab} ${selected} ${id}`;
   pane.dataset.panel = id;
@@ -578,7 +585,6 @@ function draw() {
   shownSent = -1;
   if (mode === "try") showSent();
   showAround();
-  if (mode === "edit" && tab === "settings" && !appFollowing) followApp();
 }
 
 const problemLine = () => el("p", { className: "error", role: "alert", hidden: true, data: { name: "problem" } });
@@ -663,7 +669,7 @@ function panelChip(pid, position) {
   const options = [...now.library.filter((p) => p.id !== pid)
     .map((p) => [`put ${p.id}`, ids.includes(p.id) ? `${p.name} (swap their order)` : p.name, "Put here instead"]),
   ...newPanels(), ...(ids.length > 1 ? [["remove", `Take ${name} off ${position}`, "Other"]] : [])];
-  return el("span", { className: "chip" }, pick, picker("\u21C4", `Swap ${name} on ${position}`, `swap ${position} ${pid}`, options, (value) => {
+  return el("span", { className: "chip" }, pick, picker("Swap", `Swap ${name} on ${position}`, `swap ${position} ${pid}`, options, (value) => {
     const [what, next] = value.split(" ");
     if (what === "new") return addPanel(next, position, pid);
     if (what === "remove") {
@@ -685,7 +691,7 @@ function showPanels() {
   const bar = $("panels");
   const focused = bar.contains(document.activeElement) ? document.activeElement.dataset.name : null;
   const groups = Object.entries(now.switch).map(([position, ids]) => {
-    const add = picker("+", `Add a panel to ${position}`, `add ${position}`, ids.length >= info.limits.on_position ? []
+    const add = picker("Add", `Add a panel to ${position}`, `add ${position}`, ids.length >= info.limits.on_position ? []
       : [...now.library.filter((p) => !ids.includes(p.id)).map((p) => [`put ${p.id}`, p.name, "Add from your library"]), ...newPanels()],
     (value) => {
       const [what, next] = value.split(" ");
@@ -708,6 +714,83 @@ function showPanels() {
   }
   bar.replaceChildren(...groups);
   if (focused) bar.querySelector(`[data-name="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+}
+
+// ---- a backup: your whole setup in one file, to keep somewhere safe or take to another PC
+let restoring = null;        // {backup, about, name}: a backup file you've chosen, until you say whether to use it
+
+async function saveBackup() {
+  try {
+    const backup = await get("/api/backup");
+    const link = el("a", {
+      href: URL.createObjectURL(new Blob([JSON.stringify(backup, null, 1)], { type: "application/json" })),
+      download: `SC MFD backup ${backup.made.slice(0, 10)}.json`,
+    });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    const unsaved = now.library.some((p) => p.unsaved);
+    toast(`Your browser has saved the backup file, usually in Downloads.${unsaved ? " Changes you haven't saved yet aren't in it." : ""}`);
+  } catch (e) {
+    report(e);
+  }
+}
+
+async function chooseBackup(file) {
+  if (!file) return;
+  let backup = null;
+  try {
+    if (file.size <= 2000000) backup = JSON.parse(await file.text());
+  } catch {
+    // it isn't JSON, so it isn't a backup
+  }
+  if (backup === null || typeof backup !== "object") {
+    toast("That isn't an SC MFD backup file.");
+    return;
+  }
+  try {
+    const reply = await post("/api/restore", { backup, check: true });
+    restoring = { backup, about: reply.restore, name: file.name };
+    draw();
+  } catch (e) {
+    report(e);
+  }
+}
+
+async function useBackup() {
+  const { backup } = restoring;
+  restoring = null;
+  const reply = await command("/api/restore", { backup });
+  if (!reply) return;
+  info.settings = reply.settings;
+  showSetup();
+  const settings = reply.settings_sent ? " Its settings were given to the MFD app."
+    : reply.settings_in_backup ? " Its settings weren't used, because the MFD app isn't running. Start it and restore again to use them." : "";
+  toast(`Restored ${reply.restored.panels} panel${reply.restored.panels === 1 ? "" : "s"}.${settings} What you had before is in my-setup\\older, as ${reply.restored.kept}.`);
+}
+
+function backupSection() {
+  const pick = el("input", {
+    type: "file", accept: ".json,application/json", hidden: true, data: { name: "backup file" },
+    on: { change: (e) => { chooseBackup(e.target.files[0]); e.target.value = ""; } },
+  });
+  const rows = [el("span", { className: "name" }, "Back up and restore"),
+    el("p", { className: "hint" }, "A backup is one file with all your panels, what's on the switch, the panels that change by themselves, "
+      + "the other controls, your color sets and the Settings tab's settings. Keep one somewhere safe, or take it to another PC."),
+    el("div", { className: "row wrap" }, button("Save a backup file", saveBackup),
+      button("Restore from a backup file", () => pick.click()), pick)];
+  if (restoring) {
+    const { about, name } = restoring;
+    const count = about.panels.length;
+    rows.push(el("div", { className: "tip caution", role: "alert", data: { name: "restore ask" } },
+      el("strong", {}, `Replace your setup with ${name}?`),
+      el("p", {}, `It has ${count} panel${count === 1 ? "" : "s"}: ${about.panels.join(", ")}.${about.made ? ` It was made on ${about.made}.` : ""}`),
+      el("p", {}, "Everything a backup holds is replaced, and changes you haven't saved are lost. What you have now is kept first, "
+        + "as a backup of its own in my-setup\\older."),
+      el("div", { className: "row wrap" }, button("Replace my setup", useBackup, "main"), button("Keep what I have", () => { restoring = null; draw(); }))));
+  }
+  return el("div", { className: "field" }, ...rows);
 }
 
 async function useEverywhere(what) {
@@ -817,7 +900,9 @@ function autoPosition(position) {
 }
 
 function autoSection() {
-  const seen = el("datalist", { id: "ships-seen" }, ...(now.ships || []).map((s) => el("option", { value: s })));
+  // the ships you've sat in first, then every ship in the ship list
+  const seen = el("datalist", { id: "ships-seen" },
+    ...[...new Set([...(now.ships || []), ...(info.all_ships || [])])].map((s) => el("option", { value: s })));
   return [el("hr"), el("div", { className: "field" }, el("span", { className: "name" }, "Changes by itself"),
     el("p", { className: "hint" }, "Each switch position can show a panel by itself for what you're doing in the game, one "
       + "panel for each situation. The most particular one wins: a ship and seat, then a ship, then a kind of seat, then any "
@@ -853,7 +938,7 @@ function panelsPane() {
   }
   if (now.auto) parts.push(...autoSection());
   parts.push(el("hr"), el("div", { className: "field" }, el("span", { className: "name" }, "All your panels"),
-    el("p", { className: "hint" }, "To change what's on the switch, use \u21C4 and + above the preview. It's saved straight away."),
+    el("p", { className: "hint" }, "To change what's on the switch, use Swap and Add above the preview. It's saved straight away."),
     el("ul", { className: "library" }, ...now.library.map((p) => {
       const at = positionsOf(p.id);
       const pick = button("", () => choosePanel(p.id), "pick");
@@ -866,7 +951,8 @@ function panelsPane() {
   el("div", { className: "field" }, el("span", { className: "name" }, "Add a panel"),
     el("div", { className: "gallery" }, add("blank", "Blank", "Nothing on it, in these colors"),
       add("copy", `Copy of ${panel.name}`, "The same buttons and keys"),
-      add("original", "The panel you started with", "Keys and all"),
+      info.started_with_example ? add("original", "The example panel", "Keys and all, as it comes with this version of the app")
+        : add("original", "The panel you started with", "Keys and all"),
       add("usual", "The usual layout", "The same buttons, for you to set the keys")),
     full && el("p", { className: "hint" }, "That's as many as you can have. Delete one first.")));
   if (now.deleted.length) {
@@ -883,6 +969,7 @@ function panelsPane() {
         return el("li", {}, el("strong", {}, d.name), el("span", {}, when.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })), back);
       }))));
   }
+  parts.push(el("hr"), backupSection());
   parts.push(el("hr"), el("div", { className: "tip" }, el("strong", {}, "On the MFD"),
     el("ul", {}, el("li", {}, "The 1/2/3 switch shows that position's panel."),
       el("li", {}, "SYM moves between panels on the same position."),
@@ -1205,8 +1292,9 @@ function record(done) {
   stopRecording = cancel;
 }
 
-function keysField(name, combo, label, set) {
-  const id = `${selected} ${name}`;
+/** A key combo, with Record and a list to choose from. owner: the button it belongs to. */
+function keysField(name, combo, label, set, owner = selected) {
+  const id = `${owner} ${name}`;
   const box = el("div", { className: "combo", role: "group", ariaLabel: label });
   const showCombo = () => {
     box.classList.remove("recording");
@@ -1258,6 +1346,160 @@ function chooser(name, combo, set) {
     field("Key", select([["", "None"], ...info.keys], main[0] || "",
       (k) => use([...parts.filter((x) => mods.includes(x)), ...(k ? [k] : [])]), `${name} main`),
     "Use this for combos the browser keeps for itself, such as Ctrl+W or Alt+F4."));
+}
+
+// ---- the MFD's other controls: DAY/NGT, SYM, CONT and GAIN. Each has a usual job, and can be given another.
+// They're the same on every panel, and saved straight away (controls.json).
+const ROCKERS = [["DAY and NGT", ["mode_day", "mode_ngt"]], ["SYM", ["sym_up", "sym_down"]], ["CONT", ["cont_up", "cont_down"]],
+  ["GAIN", ["gain_up", "gain_down"]]];
+// Where they are on the real MFD: DAY/NGT and SYM on the slanted top corners, GAIN and CONT in the bottom corners.
+// x, y: the middle of each, as a percentage of the MFD's width, from the top-left corner of its square (the raised top is
+// above 0). turn: how far it's turned, in degrees. halves: the control each end is, and the mark on it.
+const BEZEL = [
+  { x: 15.1, y: 2.7, turn: -38, halves: [["mode_ngt", "\u2039"], ["mode_day", "\u203a"]], labels: [["DAY", 24.4, -2.6], ["NGT", 8.6, 9]] },
+  { x: 84.9, y: 2.7, turn: 38, halves: [["sym_up", "\u2039"], ["sym_down", "\u203a"]], labels: [["SYM", 75.4, -2.6]] },
+  { x: 5.25, y: 92, halves: [["gain_up", "\u2303"], ["gain_down", "\u2304"]], labels: [["GAIN", 13.8, 93.2]] },
+  { x: 94.75, y: 92, halves: [["cont_up", "\u2303"], ["cont_down", "\u2304"]], labels: [["CONT", 86.2, 93.2]] },
+];
+
+function buildBezel() {
+  const mfd = $("mfd");
+  const place = (node, x, y) => Object.assign(node.style, { left: `${x}%`, top: `${y}%` });
+  const knob = el("div", { className: "knob", title: "The knob: turn it for brightness, push it to turn the MFD on and off. It can't be changed." });
+  mfd.append(knob);
+  for (const { x, y, turn, halves, labels } of BEZEL) {
+    const rocker = el("div", { className: `rocker-key${turn === undefined ? "" : " wide"}`, role: "group" },
+      ...halves.map(([control, mark]) => el("button", {
+        type: "button", className: "half", data: { control, name: `bezel ${control}` },
+        on: { click: () => (mode === "try" ? toast(`${controlDoes(control)}.`) : openControls(control)) },
+      }, mark)));
+    place(rocker, x, y);
+    if (turn !== undefined) rocker.style.setProperty("--turn", `${turn}deg`);
+    mfd.append(rocker, ...labels.map(([text, lx, ly]) => {
+      const label = el("span", { className: "bezel-label" }, text);
+      place(label, lx, ly);
+      return label;
+    }));
+  }
+}
+
+function controlDoes(control) {
+  const job = now.controls[control];
+  const { title, usual } = info.control_info.controls[control];
+  if (!job) return `${title}: its usual job, ${usual}`;
+  if (job.does === "keys") return `${title}: ${job.keys ? `sends ${prettyCombo(job.keys).join(" + ")}` : "needs keys"}`;
+  if (job.does === "open") return `${title}: ${panelOf(job.panel) ? `opens ${panelOf(job.panel).name}` : "needs a panel to open"}`;
+  return `${title}: ${info.control_info.jobs[job.does].toLowerCase()}`;
+}
+
+let shownControls = "";
+function showControls() {
+  const looks_ = JSON.stringify([now.controls, now.library.map((p) => p.name), mode]);
+  if (looks_ === shownControls) return;
+  shownControls = looks_;
+  for (const node of $("mfd").querySelectorAll(".half")) {
+    const { control } = node.dataset;
+    const does = controlDoes(control);
+    node.classList.toggle("own", Boolean(now.controls[control]));
+    node.title = mode === "try" ? does : `${does}. Click to change.`;
+    node.setAttribute("aria-label", does);
+  }
+}
+
+/** Open the other controls' settings, at this control. */
+function openControls(control) {
+  stopRecording?.();
+  tab = "controls";
+  draw();
+  $("pane").querySelector(`[data-name="control ${control}"]`)?.closest(".rocker")?.scrollIntoView({ block: "start" });
+}
+
+const setControl = (control, job) => command("/api/controls", { control, job, was: now.controls[control] ?? null });
+
+function controlField(control) {
+  const { title, usual } = info.control_info.controls[control];
+  const job = now.controls[control];
+  const rows = [field(title, select([["", `Its usual job: ${usual}`], ...Object.entries(info.control_info.jobs)],
+    job?.does ?? "", (does) => setControl(control, does ? { does } : null), `control ${control}`))];
+  if (job?.does === "keys") {
+    rows.push(keysField(`control ${control} keys`, job.keys, `Keys for ${title}`, (v) => setControl(control, { ...job, keys: v }), control));
+    rows.push(field("Message when it's used", el("input", {
+      type: "text", value: job.name || "", className: "caps", spellcheck: false, maxLength: info.limits.name,
+      placeholder: title.toUpperCase(), data: { name: `control ${control} name` },
+      on: { change: (e) => setControl(control, { ...job, name: e.target.value }) },
+    })));
+  }
+  if (job?.does === "open") {
+    rows.push(field("Panel to open", select([["", "Choose a panel"], ...(job.panel && !panelOf(job.panel) ? [[job.panel, "A deleted panel"]] : []),
+      ...now.library.map((p) => [p.id, p.name])], job.panel, (next) => setControl(control, { ...job, panel: next }), `control ${control} panel`)));
+  }
+  return el("div", { className: "control" }, ...rows);
+}
+
+function controlsPane() {
+  return [el("div", { className: "head" }, el("h2", {}, "Other controls"), el("span", {}, "Saved straight away")),
+    el("p", { className: "hint" }, "DAY/NGT, SYM, CONT and GAIN each have a usual job. Give any of them another one, such as sending keys. "
+      + "They're the same on every panel. Click one on the MFD's picture to come here."),
+    ...ROCKERS.map(([title, pair]) => el("section", { className: "field rocker", data: { name: `rocker ${pair[0]}` } },
+      el("span", { className: "name" }, title), ...pair.map(controlField))),
+    el("p", { className: "tip" }, "A job of your own applies while one of your panels is showing. On MENU and the other pages, and during "
+      + "Show on MFD, each control does its usual job. Keys are only ever sent to Star Citizen, like a button's. "
+      + "The knob and the 1/2/3 switch can't be changed: they always turn the MFD on and off, and choose the panel.")];
+}
+
+// ---- every button's keys in one list, to check against your own keybinds
+const SENDS_NOTHING = {
+  label: "Star Citizen reads this button itself, so the MFD sends nothing.",
+  stopwatch: "Starts and stops the stopwatch. Nothing is sent.",
+};
+
+function keysPane() {
+  const entries = Object.entries(panel.buttons);
+  const sends = entries.filter(([, b]) => !(typeOf(b) in SENDS_NOTHING) && typeOf(b) !== "open");
+  const missing = sends.filter(([, b]) => !(b.choices || [b.keys]).every(Boolean)).length;
+  const parts = [el("div", { className: "head" }, el("h2", {}, "Keys"), el("span", {}, `${sends.length} button${sends.length === 1 ? "" : "s"} send keys`)),
+    problemLine(),
+    el("p", { className: "hint" }, "What every button on this panel sends. Check each one against your keybinds in Star Citizen: "
+      + "presets never come with keys, and the example panel's keys are one player's."),
+    missing ? el("p", { className: "state wait" }, `${missing} button${missing === 1 ? " still needs" : "s still need"} a key.`) : null];
+  if (!entries.length) parts.push(el("p", {}, "This panel has no buttons yet. Click a button around the screen to add one."));
+  const list = el("ol", { className: "keys-list" });
+  for (const [key, b] of entries) {
+    const type = typeOf(b);
+    const name = titleOf(key);
+    const set = (fn) => { change((p) => { if (p.buttons[key]) fn(p.buttons[key]); }); draw(); };
+    let what;
+    if (type in SENDS_NOTHING) what = el("p", { className: "hint" }, SENDS_NOTHING[type]);
+    else if (type === "open") what = el("p", { className: "hint" }, `Opens ${panelOf(b.open)?.name ?? "a panel"}. Nothing is sent.`);
+    else if (type === "menu") {
+      what = el("div", { className: "field" }, ...b.choices.map((combo, i) => el("div", { className: "row" }, el("span", {}, `${i + 1}`),
+        el("div", { className: "grow" }, keysField(`${key} choice ${i}`, combo, `Keys for choice ${i + 1} of ${name}`,
+          (v) => set((x) => { x.choices[i] = v; }), key)))));
+    } else what = keysField(`${key} keys`, b.keys, `Keys for ${name}`, (v) => set((x) => { x.keys = v; }), key);
+    list.append(el("li", {},
+      el("div", { className: "row" },
+        el("button", { type: "button", className: "place", title: `Open ${keyTitle(key)}'s settings`, data: { name: `keys open ${key}` },
+          on: { click: () => choose(key) } }, shortName(key)),
+        el("strong", { className: "grow" }, name),
+        el("span", { className: "hint" }, TYPES.find(([t]) => t === type)[1].split(" (")[0])),
+      what,
+      ...now.notes.filter((n) => n.where === `button ${key}`).map((n) => el("p", { className: "caution-line" }, n.text))));
+  }
+  if (entries.length) parts.push(list);
+  const checked = info.settings.keys_checked;
+  parts.push(el("hr"), el("section", { className: "field" },
+    el("span", { className: "name" }, "Do they match your keybinds?"),
+    checked ? el("p", { className: "state good" }, "You've said these match your keybinds.")
+      : el("p", { className: "hint" }, "When every key here is the one you use in Star Citizen, say so, and setup won't ask again."),
+    el("div", {}, button(checked ? "I need to check them again" : "They all match my keybinds", () => setKeysChecked(!checked), checked ? "plain" : "main"))));
+  return parts;
+}
+
+async function setKeysChecked(on) {
+  info.settings.keys_checked = on;
+  draw();
+  showSetup();
+  await post("/api/settings", { keys_checked: on }).catch(report);
 }
 
 // ---- style
@@ -1688,6 +1930,8 @@ function widgetSettings(item) {
       el("p", { className: "hint" }, "A flight assist only shows as a warning when it's different from this."),
       ...Object.entries(widgets.assists).map(([id, text]) => checkbox(`assist ${id}`, text, Boolean(usual[id]),
         (on) => editWidget((w) => { w.assists = { ...usual, [id]: on }; }, { again: true })))));
+    parts.push(checkbox("door warnings", "Warn when a door is open, or the doors are unlocked", item.doors !== false,
+      (on) => editWidget((w) => { if (on) delete w.doors; else w.doors = false; }, { again: true })));
   }
   if (!kindOf(item).fills) {
     parts.push(field("Size", select([["small", "Small"], ["normal", "Normal"], ["large", "Large"]], item.size || "normal", (v) => {
@@ -1799,7 +2043,7 @@ function groupsPane() {
     const list = sides[sideOf(a)];
     return list.slice(Math.min(list.indexOf(a), list.indexOf(b)), Math.max(list.indexOf(a), list.indexOf(b)) + 1);
   };
-  // MENU and MISL CLR are never in a group
+  // MENU is never in a group
   const taken = (except = -1) => new Set([...Object.keys(FIXED), ...panel.groups.flatMap((g, i) => (i === except ? [] : span(g)))]);
   const rows = (side) => panel.groups.map((g, i) => [g, i]).filter(([g]) => sideOf(g[0]) === side)
     .sort((a, b) => sides[side].indexOf(a[0][0]) - sides[side].indexOf(b[0][0]))
@@ -1842,31 +2086,74 @@ let appShown = "";
 let appFollowing = false;
 let gamelogTyped = null;     // what you've typed for Game.log, so it isn't lost when the page is redrawn
 let gamelogAsked = null;     // Game.log as the MFD app had it when you chose one, until it answers
+// where a newer version is. It's written here, so no address from anywhere else is ever opened
+const RELEASES_PAGE = "https://github.com/poxin13/sc-mfd/releases/latest";
+
 const TELEMETRY = {
   LIVE: ["good", "Ship data is arriving."],
   "WAITING FOR GAME": ["", "Waiting for Star Citizen."],
   "NO DATA - RECONNECTING": ["wait", "Connected, but there's no ship data yet. That's normal in the game's menus."],
   "TELEMETRY OFF IN GAME": ["bad", "The game isn't sending it."],
   "STREAM ENDED": ["wait", "The game stopped sending it."],
+  "CAN'T READ GAME FILES": ["bad", "The game's message format couldn't be read from its files, so there's no ship data. It's tried again when the game is updated. Details are in my-setup\\scmfd.log."],
   OFF: ["bad", "Switched off in my-setup\\config.json (under telemetry, enabled is false)."],
 };
 
+/** Keep asking the MFD app how things are: often while its settings are showing, now and then for the setup list. */
 async function followApp() {
+  if (appFollowing) return;
   appFollowing = true;
-  while (mode === "edit" && tab === "settings") {
+  for (;;) {
+    await visible();
     try {
       app = await get("/api/app");
       const text = JSON.stringify(app);
-      if (text !== appShown && mode === "edit" && tab === "settings") {
+      if (text !== appShown) {
         appShown = text;
-        draw();
+        showSetup();
+        if (mode === "edit" && tab === "settings") draw();
       }
     } catch (e) {
-      report(e);
+      // (if the editor has closed, watch() notices and says so)
+      if (e instanceof Refused && e.code === 403) return;      // this page is from an earlier time: there's nothing more to ask
     }
-    await new Promise((done) => { setTimeout(done, 1000); });
+    await pause(mode === "edit" && tab === "settings" ? 1000 : 4000);
   }
-  appFollowing = false;
+}
+
+/** What's still to set up, or null until the MFD app has been asked. */
+function setupLeft() {
+  if (!app) return null;
+  const s = app.settings;
+  const left = [];
+  if (!s) left.push("Start the MFD app");
+  else {
+    if (!s.mfd.controls) left.push("Connect the MFD's buttons");
+    if (!s.mfd.screen) left.push("Connect the MFD's screen");
+    if (!s.mfd.mapped) left.push("Map the MFD's buttons");
+    if (!s.mfd.calibrated) left.push("Calibrate the MFD's screen");
+    if (s.telemetry.windows === false) left.push("Switch on the game's telemetry");
+    if (!s.gamelog.reading) left.push("Find Game.log");
+  }
+  if (!info.settings.keys_checked) left.push("Check the keys");
+  return left;
+}
+
+/** The button at the top that says how much setup is left. It goes away when there's none. */
+function showSetup() {
+  const left = setupLeft();
+  const node = $("setup");
+  node.hidden = !left?.length;
+  if (!left?.length) return;
+  node.textContent = `Setup: ${left.length} to do`;
+  node.title = `${left.join(". ")}.`;
+}
+
+/** Show an alert in the preview here and on the MFD, in a style. chosen: you've just picked it, so the MFD app keeps
+it too (and shows it by itself). */
+function demoAlert(kind, style, chosen = false) {
+  post("/api/show", { situation: kind, alerts: style ? { [kind]: style } : {} }).catch(report);
+  setApp(chosen ? `alert-${kind}:${style}` : `alert-test:${kind}`);
 }
 
 async function setApp(command) {
@@ -1880,9 +2167,20 @@ async function setApp(command) {
 function settingsPane() {
   const head = el("div", { className: "head" }, el("h2", {}, "Settings"));
   const s = app?.settings;
+  const left = setupLeft();
+  const step = (ok, title, ...children) => el("li", {},
+    el("p", { className: `state ${ok === true ? "good" : ok === false ? "bad" : "wait"}` }, el("strong", {}, title)), ...children);
+  const checked = info.settings.keys_checked;
+  const keysStep = step(checked, checked ? "Your keys are checked" : "Check the keys",
+    !checked && el("p", { className: "hint" }, "The example panel's keys are one player's. The Keys tab lists every button's keys, to check against your keybinds."),
+    !checked && el("div", { className: "buttons" }, button("Open the Keys tab", () => { tab = "keys"; draw(); })));
+  const setupHead = el("div", { className: "head" }, el("h2", {}, "Setup"),
+    el("span", {}, left === null ? "" : left.length ? `${left.length} to do` : "All done"));
   if (!s) {
-    return [head, el("p", { className: "tip" }, app ? "The MFD app isn't running, so its settings can't be changed. Start it, and they appear here."
-      : "Asking the MFD app…")];
+    return [head, setupHead, el("ol", { className: "setup-list" },
+      step(app ? false : null, app ? "Start the MFD app" : "Asking the MFD app…",
+        app && el("p", { className: "hint" }, "Run SC-MFD.exe: its icon appears by the clock. The rest of this list, and the MFD app's own settings, appear here once it's running.")),
+      keysStep)];
   }
   const choose = (name, options, value, command, disabled = false) => {
     const node = select(options.map(([k, t]) => [String(k), t]), String(value), (v) => setApp(`${command}:${v}`), name);
@@ -1906,16 +2204,53 @@ function settingsPane() {
   const telemetry = TELEMETRY[s.telemetry.status] || ["bad", `Problem: ${s.telemetry.status}`];
   const yes = (ok, good, bad) => state(ok ? "good" : "bad", ok ? good : bad);
 
-  return [head, el("p", { className: "hint" }, "These belong to the MFD app, not to a panel, so they're used and saved straight away."),
+  const mfdOk = s.mfd.controls && s.mfd.screen && s.mfd.mapped && s.mfd.calibrated;
+  const setup = el("ol", { className: "setup-list" },
+    step(true, "The MFD app is running"),
+    step(mfdOk, mfdOk ? "The MFD is connected" : "Connect the MFD",
+      yes(s.mfd.controls, "Its buttons are connected.", "Its buttons aren't connected. Plug in the MFD's own USB cable."),
+      yes(s.mfd.screen, "Its screen is connected.", "Its screen isn't connected. It needs its second USB cable, and DisplayLink's driver."),
+      yes(s.mfd.mapped, "Its buttons are mapped.", "Its buttons need mapping: MENU, then MAP on the MFD."),
+      yes(s.mfd.calibrated, "Its screen is calibrated.", "Its screen needs calibrating: MENU, then CAL on the MFD.")),
+    step(s.telemetry.windows === false ? false : s.telemetry.windows === true ? true : null,
+      s.telemetry.windows === false ? "Switch on the game's telemetry" : "The game's telemetry",
+      s.telemetry.windows === true ? state("good", "Switched on in Windows.")
+        : s.telemetry.windows === false ? state("bad", "Switched off in Windows. Without it, there's no ship data: power, shields, fuel, gear and the rest.")
+          : state("", "Windows can't say whether it's switched on."),
+      s.telemetry.windows === false && el("div", { className: "buttons" }, button("Switch it on", () => setApp("telemetry-on"))),
+      s.telemetry.note && el("p", { className: "hint" }, s.telemetry.note),
+      state(telemetry[0], telemetry[1])),
+    step(Boolean(s.gamelog.reading), s.gamelog.reading ? "Game.log is found" : "Find Game.log",
+      s.gamelog.reading ? el("p", { className: "state good path" }, s.gamelog.reading)
+        : state("bad", "Not found yet. It's found by itself while Star Citizen runs, or choose it below."),
+      el("p", { className: "hint" }, `${s.gamelog.chosen ? "You chose this one. " : s.gamelog.reading ? "Found by itself. " : ""}Location, armistice, the exec hangar and REFUEL COMPLETE come from it.`),
+      path,
+      el("div", { className: "buttons" },
+        button("Use this file", () => { gamelogTyped = path.value; gamelogAsked = JSON.stringify(s.gamelog); setApp(`gamelog:${path.value}`); }),
+        s.gamelog.chosen ? button("Find it by itself", () => { gamelogTyped = null; setApp("gamelog:"); }) : null),
+      s.gamelog.problem && el("p", { className: "error", role: "alert" }, s.gamelog.problem)),
+    keysStep);
+
+  return [head, setupHead, setup,
+    el("div", { className: "head" }, el("h2", {}, "The MFD app's settings")),
+    el("p", { className: "hint" }, "These belong to the MFD app, not to a panel, so they're used and saved straight away."),
     section("Screen and button lights",
       field("Screen backlight", choose("backlight", s.backlight_levels, s.backlight ?? "", "backlight", !s.backlight_levels.length),
         s.backlight_levels.length ? "The screen's own brightness, in the steps it has. The BRT knob only darkens the picture."
           : "The screen hasn't said what it can do yet."),
-      field("Button lights", choose("lights", s.lights_choices.map((v) => [v, v ? `${v}%` : "Off"]), s.lights, "lights"), "DAY and NGT change this too."),
-      field("Flash the button lights on HIT and missile", choose("flash", s.flash_choices.map((v) => [v, v ? `Flash at ${v}%` : "Off"]), s.flash, "flash"),
-        "HIT blinks with the screen's border, and a missile fades with it. The screen itself never flashes."),
-      el("div", { className: "buttons" }, button("Test HIT", () => setApp("alert-test:hit")), button("Test missile", () => setApp("alert-test:missile"))),
-      el("p", { className: "hint" }, "A test shows the whole alert on the MFD, and turns it on first. MISL CLR stops the missile test.")),
+      field("Button lights", choose("lights", s.lights_choices.map((v) => [v, v ? `${v}%` : "Off"]), s.lights, "lights"), "DAY and NGT change this too.")),
+    section("HIT and missile alerts",
+      el("p", { className: "hint" }, "Both are only ever the border of the screen, made to be told apart out of the corner of your eye: "
+        + "HIT is red and sudden, and a missile warning is orange and keeps going. A missile warning always wins: while one is up, hits don't show."),
+      ...(s.alert_hit_choices ? [
+        field("HIT border", select(s.alert_hit_choices, s.alert_hit, (v) => demoAlert("hit", v, true), "alert-hit")),
+        field("Missile border", select(s.alert_missile_choices, s.alert_missile, (v) => demoAlert("missile", v, true), "alert-missile")),
+      ] : []),
+      field("Button lights during an alert", choose("flash", s.flash_choices.map((v) => [v, v ? `Follow the alert, at ${v}%` : "Stay as they are"]), s.flash, "flash"),
+        "They flash as HIT's border does, and fade in and out during a missile warning. They're one backlight, so nothing can move around them."),
+      el("div", { className: "buttons" }, button("Demo HIT", () => demoAlert("hit", s.alert_hit)), button("Demo missile", () => demoAlert("missile", s.alert_missile))),
+      el("p", { className: "hint" }, "Choosing a style, or a demo, shows it in the preview here and on the MFD, which turns on first. "
+        + "MISL CLR stops the missile demo.")),
     section("Turning on and off",
       onOff("auto", "Follow Star Citizen: on at its menu, off after it closes", s.auto, "auto"),
       field("After Star Citizen closes, turn off in", choose("off_after", s.off_after_choices.map((v) => [v, minutes(v)]), s.off_after, "off_after", !s.auto)),
@@ -1939,6 +2274,25 @@ function settingsPane() {
     s.auto_panels !== undefined && section("Panels",
       onOff("auto_panels", "Change panels by themselves, as each switch position says in the Panels tab", s.auto_panels, "auto-panels"),
       el("p", { className: "hint" }, "Off, the switch, SYM and MENU are the only ways to change panels.")),
+    s.ships && section("Ship list",
+      onOff("ships", "Use the Star Citizen Wiki's ship list: each ship's usual name, and a dimmed EJECT in ships with no ejection seat",
+        s.ships.use, "ships"),
+      onOff("ships_update", "Check for a newer list when the MFD app starts, and once a day", s.ships.update, "ships-update"),
+      el("p", { className: "hint" }, `${s.ships.count ? `The list on this PC has ${s.ships.count} ships${s.ships.made ? `, from ${s.ships.made}` : ""}${s.ships.game ? ` (${s.ships.game})` : ""}. ` : ""}`
+        + "Everything works without it: a ship that isn't in it is named as the game names it. Checking for a newer one fetches "
+        + "one small file from this project's files on GitHub, the same for everyone, so nothing about you or your ship is sent.")),
+    s.version && section("App updates",
+      onOff("update_check", "Check for updates when the app starts, and once a day", s.version.check, "update-check"),
+      s.version.newer
+        ? el("p", { className: "state wait" }, `Version ${s.version.newer} is available. You have ${s.version.have}. `,
+          el("a", { href: RELEASES_PAGE, target: "_blank", rel: "noopener noreferrer" }, "Open the download page"))
+        : state(s.version.checking ? "wait" : s.version.problem ? "bad" : s.version.checked ? "good" : "",
+          s.version.checking ? "Checking for updates\u2026" : s.version.problem ? `Couldn't check for updates. You have version ${s.version.have}.`
+            : s.version.checked ? `You're up to date: version ${s.version.have}.` : `You have version ${s.version.have}.`),
+      el("div", { className: "buttons" }, Object.assign(button("Check now", () => setApp("check-update")), { disabled: s.version.checking })),
+      el("p", { className: "hint" }, "Checking asks GitHub for this project's latest release: one small request, the same for everyone. "
+        + "It only says that an update is available, here, on MENU and in the tray menu. Nothing is downloaded or installed, "
+        + "and your my-setup folder stays as it is when you replace SC-MFD.exe.")),
     section("Button sounds",
       field("Sound", choose("sound", s.sounds, s.sound, "sound"), "Only buttons make sounds, never alerts."),
       field("Volume", choose("sound-volume", s.volumes.map((v) => [v, `${v}%`]), s.volume, "sound-volume", off)),
@@ -1947,29 +2301,7 @@ function settingsPane() {
         .map(([kind, text]) => Object.assign(button(text, () => setApp(`sound-test:${kind}`)), { disabled: off }))),
       el("p", { className: "hint" }, "Press again: the first of two presses, such as EJECT. Accepted: the second one. "
         + "Not sent: the game isn't the active window, or the button has no key."),
-      s.sound_problem && el("p", { className: "error" }, "No sound: check the PC's sound device.")),
-    el("div", { className: "head" }, el("h2", {}, "Setup")),
-    section("Game.log",
-      s.gamelog.reading ? el("p", { className: "state good path" }, s.gamelog.reading)
-        : state("bad", "Not found yet. It's found by itself while Star Citizen runs, or choose it below."),
-      el("p", { className: "hint" }, `${s.gamelog.chosen ? "You chose this one. " : s.gamelog.reading ? "Found by itself. " : ""}Location, armistice, the exec hangar and REFUEL COMPLETE come from it.`),
-      path,
-      el("div", { className: "buttons" },
-        button("Use this file", () => { gamelogTyped = path.value; gamelogAsked = JSON.stringify(s.gamelog); setApp(`gamelog:${path.value}`); }),
-        s.gamelog.chosen ? button("Find it by itself", () => { gamelogTyped = null; setApp("gamelog:"); }) : null),
-      s.gamelog.problem && el("p", { className: "error", role: "alert" }, s.gamelog.problem)),
-    section("Telemetry",
-      s.telemetry.windows === true ? state("good", "Switched on in Windows.")
-        : s.telemetry.windows === false ? state("bad", "Switched off in Windows. Without it, there's no ship data: power, shields, fuel, gear and the rest.")
-          : state("", "Windows can't say whether it's switched on."),
-      s.telemetry.windows === false && el("div", { className: "buttons" }, button("Switch it on", () => setApp("telemetry-on"))),
-      s.telemetry.note && el("p", { className: "hint" }, s.telemetry.note),
-      state(telemetry[0], telemetry[1])),
-    section("MFD",
-      yes(s.mfd.controls, "Its buttons are connected.", "Its buttons aren't connected."),
-      yes(s.mfd.screen, "Its screen is connected.", "Its screen isn't connected."),
-      yes(s.mfd.mapped, "Its buttons are mapped.", "Its buttons need mapping: MENU, then MAP on the MFD."),
-      yes(s.mfd.calibrated, "Its screen is calibrated.", "Its screen needs calibrating: MENU, then CAL on the MFD."))];
+      s.sound_problem && el("p", { className: "error" }, "No sound: check the PC's sound device."))];
 }
 
 // ---- trying the buttons
@@ -2009,6 +2341,12 @@ function buildTop() {
       method: "POST", keepalive: true, body: JSON.stringify({ on: false }),
       headers: { "X-Editor-Key": KEY, "Content-Type": "application/json" },
     }).catch(() => {});
+  });
+  $("setup").addEventListener("click", () => {
+    if (mode === "try") setMode("edit");
+    tab = "settings";
+    draw();
+    $("pane").scrollTop = 0;
   });
   $("mode-edit").addEventListener("click", () => setMode("edit"));
   $("mode-try").addEventListener("click", () => setMode("try"));
@@ -2066,6 +2404,7 @@ async function start() {
   if (info.message) toast(info.message);
   post("/api/mode", { mode }).catch(report);
   watch();
+  followApp();
   setInterval(() => { if (document.hidden) get("/api/ping").catch(() => {}); }, 30000);
 }
 

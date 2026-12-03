@@ -150,17 +150,29 @@ main {
 /* ---- the MFD ---- */
 .mfd-space { flex: 1; min-height: 300px; display: grid; place-items: center; container-type: size; }
 
+/* Everything on it is placed as a percentage of this square. The real MFD has a raised top with slanted corners, which
+   is drawn above the square (::before), so the square is a little smaller than the room there is. */
 .mfd {
   --edge: 10.5%;
+  --top: 10.7;                 /* how much taller the raised top makes it, as a percentage of its width */
+  --w: min(100cqw, calc(100cqh / 1.107), 1100px);
   position: relative;
-  width: min(100cqw, 100cqh, 1100px);
+  width: var(--w);
+  margin-top: calc(var(--w) * 0.107);
   aspect-ratio: 1;
-  border-radius: 3.2%;
-  background: linear-gradient(160deg, #2d343b, #1b2025 55%, #14181c);
-  box-shadow: inset 0 0 0 1px #3d4751, 0 10px 34px #0008;
+  isolation: isolate;
   container-type: inline-size;
   user-select: none;
   touch-action: manipulation;
+}
+
+.mfd::before {
+  content: "";
+  position: absolute;
+  inset: calc(var(--top) * -1%) 0 0;
+  z-index: -1;
+  background: linear-gradient(160deg, #2d343b, #1b2025 55%, #14181c);
+  clip-path: polygon(24.4% 0, 75.6% 0, 100% 17.3%, 100% 98.6%, 98.6% 100%, 1.4% 100%, 0 98.6%, 0 17.3%);
 }
 
 .glass {
@@ -219,17 +231,64 @@ main {
   background: var(--caution);
 }
 
+/* the MFD's other controls, where they are on the real one */
+.rocker-key {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  width: 5.4%;
+  height: 9.2%;
+  transform: translate(-50%, -50%);
+  border: 1px solid #4d8a61;
+  border-radius: 14% / 8%;
+  overflow: hidden;
+  background: linear-gradient(#333c45, #242b32);
+}
+.rocker-key.wide { flex-direction: row; width: 9.6%; height: 5.2%; border-radius: 8% / 14%; transform: translate(-50%, -50%) rotate(var(--turn)); }
+.rocker-key .half {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: #a9efbd;
+  font: 600 max(11px, 2.4cqw)/1 var(--label);
+}
+.rocker-key .half + .half { border-top: 1px solid #2c5a3d; }
+.rocker-key.wide .half + .half { border-top: 0; border-left: 1px solid #2c5a3d; }
+.rocker-key .half:hover:not(:disabled) { background: #3d4853; }
+.rocker-key .half.own { background: #2c4860; color: #fff; }
+.rocker-key .half:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.bezel-label { position: absolute; transform: translate(-50%, -50%); color: #7fd9a0; font: 600 max(10px, 1.8cqw)/1 var(--label); letter-spacing: .03em; pointer-events: none; }
+.knob {
+  position: absolute;
+  left: 49.8%;
+  top: -5.4%;
+  width: 7.2%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border: 1px solid #4b5763;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, #6a7580, #2b3239 70%);
+}
+.knob::after { content: ""; position: absolute; left: 50%; top: 12%; width: 8%; height: 34%; transform: translateX(-50%); border-radius: 2px; background: #e9edf0; }
+
 /* ---- situations ---- */
 .stage-main { flex: 1; min-height: 0; display: flex; gap: 14px; }
 .situations { flex: none; width: 168px; display: flex; flex-direction: column; gap: 5px; overflow-y: auto; }
 .situations button { min-height: 28px; padding: 3px 11px; border-radius: 99px; font-size: 14px; color: var(--quiet); text-align: left; }
 .situations button[aria-pressed="true"] { border-color: var(--accent); color: var(--text); }
+.situation-list { display: none; flex: none; width: auto; max-width: 190px; }      /* instead of the list, in narrow windows */
 
 /* ---- side panel ---- */
-.tabs { display: flex; gap: 2px; padding: 8px 12px 0; border-bottom: 1px solid var(--line); }
+.tabs { display: flex; flex-wrap: wrap; padding: 8px 8px 0; border-bottom: 1px solid var(--line); }   /* wraps, so a tab is never cut off */
 .tabs button {
   flex: 1 1 auto;
-  padding-inline: 6px;
+  padding-inline: 5px;
+  font-size: 14px;
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 7px 7px 0 0;
@@ -330,6 +389,32 @@ input[type="number"] { width: 90px; min-height: 34px; padding: 5px 9px; border: 
 .group + .group { margin-top: 8px; }
 hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: 0; }
 
+/* ---- setup: what's left to do, at the top and in Settings ---- */
+.setup { min-height: 28px; padding: 2px 12px; border-color: var(--caution); border-radius: 99px; background: none; color: var(--caution); font-size: 14px; }
+.setup:hover:not(:disabled) { background: #ffd1661a; }
+.setup-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
+.setup-list > li { display: flex; flex-direction: column; gap: 7px; padding: 12px 0 12px 17px; margin-left: 4px; border-left: 1px solid var(--line); }
+.setup-list > li > .state:first-child { margin-left: -22px; }       /* its dot sits on the line that joins the steps */
+.setup-list > li > .state:first-child::before { box-shadow: 0 0 0 4px var(--surface); }
+.setup-list > li:first-child { padding-top: 0; }
+.setup-list > li:last-child { padding-bottom: 0; }
+
+/* ---- the MFD's other controls: a row below the preview, and their settings ---- */
+.rocker { padding-top: 14px; border-top: 1px solid var(--line); }
+.rocker > .name { font: 600 16px/1.2 var(--label); }
+.control { display: flex; flex-direction: column; gap: 8px; }
+.control + .control { margin-top: 8px; }
+
+.tip > p, .tip > .row { margin-top: 8px; }       /* a question in a tip, such as restoring a backup */
+
+/* ---- every button's keys ---- */
+.keys-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
+.keys-list > li { display: flex; flex-direction: column; gap: 7px; padding: 12px 0; border-top: 1px solid var(--line); }
+.keys-list > li:first-child { border-top: 0; padding-top: 0; }
+.keys-list .place { min-width: 46px; min-height: 26px; padding: 1px 7px; font: 600 13px/1 var(--label); color: var(--quiet); }
+.keys-list .row > span.hint { flex: none; }
+.caution-line { color: var(--caution); font-size: 14px; }
+
 /* ---- what would be sent ---- */
 .sent { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .sent li { display: grid; grid-template-columns: 104px 80px 1fr; gap: 8px; align-items: baseline; padding: 8px 11px; border-radius: 7px; background: var(--raised); }
@@ -367,9 +452,13 @@ hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: 0; }
 
 /* ---- smaller windows ---- */
 @media (max-width: 1080px) {
-  main { grid-template-columns: minmax(0, 1fr) 370px; }
-  .tabs { gap: 0; padding-inline: 6px; }
-  .tabs button { padding-inline: 4px; }
+  main { grid-template-columns: minmax(0, 1fr) 384px; }
+  .tabs { padding-inline: 4px; }
+  .tabs button { padding-inline: 2px; }       /* they all fit on one line in 384px */
+  /* the list of situations would take a quarter of the room from the preview, so it's a dropdown here */
+  .situations { display: none; }
+  .situation-list { display: block; }
+  .stage-bar { flex-wrap: wrap; row-gap: 8px; }
 }
 
 @media (max-width: 860px) {
@@ -381,8 +470,7 @@ hr { border: 0; border-top: 1px solid var(--line); width: 100%; margin: 0; }
   .stage-bar { flex-wrap: wrap; }
   .mfd-space { container-type: inline-size; min-height: 0; }
   .stage-main { flex-direction: column; }
-  .situations { width: auto; flex-direction: row; flex-wrap: wrap; justify-content: center; overflow: visible; }
-  .mfd { width: min(100cqw, 640px); }
+  .mfd { --w: min(100cqw, 640px); }
   .side { border-left: 0; border-top: 1px solid var(--line); }
   .pane { overflow: visible; }
 }

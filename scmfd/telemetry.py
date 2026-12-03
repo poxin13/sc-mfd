@@ -10,6 +10,7 @@ import time
 
 from .gamelog import pretty_ship
 from .sctelemetry import enum_name
+from .ships import title as ship_title
 
 log = logging.getLogger("scmfd.telemetry")
 # Going back to SCM, the quantum drive light goes out up to 0.2 s before the shields come on. Counting as NAV
@@ -28,19 +29,51 @@ IFCS = [("ifcs_coupled", "CPLD"), ("ifcs_esp", "ESP"), ("ifcs_g_safe", "GSAFE"),
         ("ifcs_speed_limiter", "LIMIT"), ("ifcs_proximity_assist", "PROX")]
 
 
+MOVING_PARTS = ("gear", "vtol", "transform")       # each is RETRACTED, DEPLOYING, DEPLOYED or RETRACTING
+
+
+def name_ship(ships, name, class_name):
+    """(the name to show, the name the game's own words make if that's different, its ejection seats) for the ship the
+    game calls this. ships: the ship list (ships.py), or None. A ship that isn't in the list is named as it always
+    was, from the game's own name for it, and nothing else is known about it."""
+    raw = name or class_name
+    plain = pretty_ship(raw) if "_" in raw else raw.upper()
+    found = ships.find(name, class_name) if ships is not None else None
+    if found is None:
+        return plain, None, None
+    shown = ship_title(found)
+    return shown, plain if plain != shown else None, found["eject"]
+
+
+def _moving_part(msg, field):
+    """RETRACTED, DEPLOYING, DEPLOYED or RETRACTING, or None if the game doesn't say (or this version doesn't have it)."""
+    if field not in msg.DESCRIPTOR.fields_by_name:
+        return None
+    try:
+        if not msg.HasField(field):
+            return None
+    except ValueError:
+        pass                    # (it's always sent)
+    return enum_name(msg, field)
+
+
 class ShipData:
     source = "SIM"
     live = False
 
     def __init__(self):
         self.ship = None
+        self.ship_alias = None         # the name the game's own words for it make, when the ship list has a better one
+        self.eject_seats = None        # how many ejection seats the ship list says it has, None = not known
+        self.transform = None          # like gear: a ship that folds its wings, say
         self.heading = self.speed = self.altitude = self.radar_alt = self.vsi = None
         self.g = None                  # (current, max)
         self.boost = None              # (engaged, reserves 0-1)
         self.h2 = self.qt = None       # 0-1
         self.landed = None
         self.gear = self.vtol = None   # "RETRACTED" / "DEPLOYING" / "DEPLOYED" / "RETRACTING"
-        self.lights = self.light_amp = self.doors_locked = None
+        self.lights = self.light_amp = None
+        self.doors_locked = self.doors_open = None      # None = the game hasn't said
         self.staggered_fire = None
         self.quantum = False           # in quantum travel, or just about to jump
         self.nav = False               # in NAV mode, when the game turns the shields off
@@ -56,12 +89,20 @@ class ShipData:
         self.wp_name = self.wp_bearing = self.wp_range = None   # simulated only
 
     def transit_of(self, key):
-        """True while landing gear / VTOL is moving (deploying or retracting). Never in quantum travel:
-        if you jump while the gear is still moving, the game keeps reporting RETRACTING until you arrive."""
+        """True while landing gear, VTOL or the ship's transform is moving (deploying or retracting). Never in quantum
+        travel: if you jump while the gear is still moving, the game keeps reporting RETRACTING until you arrive."""
         if self.quantum:
             return False
-        v = self.gear if key == "gear" else self.vtol if key == "vtol" else None
-        return v in ("DEPLOYING", "RETRACTING")
+        return key in MOVING_PARTS and getattr(self, key) in ("DEPLOYING", "RETRACTING")
+
+    def caution_of(self, key):
+        """A status light that's showing a caution instead: "lit" (an amber box) while a door is open, or "words"
+        (amber words) while the doors are unlocked. None if there's nothing to say, or the game hasn't said."""
+        if key == "doors_open" and self.doors_open is True:
+            return "lit"
+        if key == "doors_locked" and self.doors_locked is False:
+            return "words"
+        return None
 
     @property
     def gunner(self):
@@ -82,11 +123,10 @@ class ShipData:
             return self.power.get("WPN") if self.power else None
         if key == "engines":
             return self.power.get("THR") if self.power else None
-        if key == "vtol":
-            return None if self.vtol is None else self.vtol in ("DEPLOYED", "DEPLOYING")
-        if key == "gear":
-            return None if self.gear is None else self.gear in ("DEPLOYED", "DEPLOYING")
-        return getattr(self, key, None) if key in ("lights", "light_amp", "doors_locked", "landed",
+        if key in MOVING_PARTS:
+            v = getattr(self, key)
+            return None if v is None else v in ("DEPLOYED", "DEPLOYING")
+        return getattr(self, key, None) if key in ("lights", "light_amp", "doors_locked", "doors_open", "landed",
                                                       "staggered_fire") else None
 
 
@@ -113,7 +153,7 @@ class SimTelemetry(ShipData):
         self.h2 = 0.25 + 0.70 * (1 - (t / 900) % 1)
         self.qt = 0.64
         self.landed, self.gear, self.vtol = False, "RETRACTED", "RETRACTED"
-        self.lights, self.light_amp, self.doors_locked = False, False, True
+        self.lights, self.light_amp, self.doors_locked, self.doors_open = False, False, True, False
         self.staggered_fire = False
         self.power = {label: True for _, label in POWER}
         self.annun = {label: "NOMINAL" for _, label in ANNUN}
@@ -130,22 +170,38 @@ def _on_off(v):
     return "on" if v else "off"
 
 
-def _frac(v):
-    """Fuel may come as 0-1 or 0-100: return 0-1."""
-    return max(0.0, min(1.0, v / 100 if v > 1.5 else v))
+class Level:
+    """A level from the game, such as hydrogen, as 0 to 1. The game may send it as 0 to 1 or as a percentage, and one
+    reading can't always say which: 1.2 is "full" in one and "nearly empty" in the other. Anything above 1.5 can only be
+    a percentage, so once one of those has been seen, every reading is a percentage from then on."""
+
+    def __init__(self):
+        self.percent = False
+
+    def read(self, v):
+        """0 to 1, or None for something that isn't a reading."""
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            return None
+        if v > 1.5:
+            self.percent = True
+        return max(0.0, min(1.0, v / 100 if self.percent else v))
 
 
 class LiveTelemetry(ShipData):
     """Live values from GameTelemetry when the stream is up, the simulation otherwise."""
 
-    def __init__(self, game=None):
+    def __init__(self, game=None, ships=None):
+        """ships: the ship list (ships.py), for each ship's usual name and ejection seats, or None."""
         super().__init__()
         self.game = game
+        self.ships = ships
+        self._named = {}             # the game's name for a ship -> what name_ship() said, the first time it was seen
         self.sim = SimTelemetry()
         # Ships without VTOL thrusters report a fixed VTOL value that ignores the toggle
         # (Gladius: always DEPLOYED, Arrow: always RETRACTED), so VTOL only counts once
         # the game has reported a change in this ship.
-        self._vtol_ship, self._vtol_first, self._vtol_seen_change = None, None, False
+        self._moves_ship, self._moves_first, self._moves_seen = None, {}, set()
+        self._levels = {name: Level() for name in ("h2", "qt", "boost")}
         self._logged = None          # flight state last written to the log
         self._role_logged = None     # ... and crew role
         self._nav_left = 0.0         # seconds left to count as being in NAV mode
@@ -178,14 +234,21 @@ class LiveTelemetry(ShipData):
         if veh is not None and veh.HasField("state") and veh.state.name:
             st = veh.state
             raw = st.name or st.class_name
-            # the game sends entity ids like "ANVL_Arrow_200000439556": show "ANVIL ARROW"
-            fresh.ship = pretty_ship(raw) if "_" in raw else raw.upper()
+            # The game sends entity ids like "ANVL_Arrow_200000439556": show "ANVIL ARROW", or the name the ship list
+            # has for it. Once for each ship, so a newer list never renames the ship you're sitting in.
+            if raw not in self._named:
+                if len(self._named) > 50:
+                    self._named.clear()
+                self._named[raw] = name_ship(self.ships, st.name, st.class_name)
+            fresh.ship, fresh.ship_alias, fresh.eject_seats = self._named[raw]
             fresh.lights = st.lights_enabled
             guns = g.frame("weapons")
             if guns is not None and guns.HasField("settings"):
                 fresh.staggered_fire = guns.settings.staggered_fire
             if st.HasField("doors"):
-                fresh.doors_locked = enum_name(st.doors, "lock_state") == "LOCKED"
+                lock, opened = enum_name(st.doors, "lock_state"), enum_name(st.doors, "open_state")
+                fresh.doors_locked = None if lock == "UNSPECIFIED" else lock == "LOCKED"
+                fresh.doors_open = None if opened == "UNSPECIFIED" else opened == "OPENED"
             if st.HasField("flight"):
                 fl = st.flight
                 ins = fl.instruments
@@ -194,16 +257,18 @@ class LiveTelemetry(ShipData):
                 fresh.altitude = ins.altitude
                 fresh.radar_alt = ins.radar_altitude
                 fresh.vsi = ins.vertical_speed_indicator
-                fresh.h2, fresh.qt = _frac(ins.hydrogen_fuel), _frac(ins.quantum_fuel)
+                levels = self._levels
+                fresh.h2, fresh.qt = levels["h2"].read(ins.hydrogen_fuel), levels["qt"].read(ins.quantum_fuel)
                 if ins.HasField("g_meter"):
                     fresh.g = (ins.g_meter.current, ins.g_meter.max)
                 if ins.HasField("boost"):
-                    fresh.boost = (ins.boost.engaged, _frac(ins.boost.reserves))
+                    fresh.boost = (ins.boost.engaged, levels["boost"].read(ins.boost.reserves))
                 fresh.landed = fl.state.is_landed
                 if fl.state.HasField("gear"):
                     fresh.gear = enum_name(fl.state, "gear")
                 if fl.state.HasField("vtol"):
                     fresh.vtol = enum_name(fl.state, "vtol")
+                fresh.transform = _moving_part(fl.state, "transformation")
                 fresh.light_amp = fl.settings.flight_light_amplification
                 fresh.ifcs = {label: getattr(fl.settings, f).active for f, label in IFCS}
                 # The game doesn't report quantum travel itself. But about 4 s before each jump it switches
@@ -217,12 +282,17 @@ class LiveTelemetry(ShipData):
             if st.HasField("annunciators"):
                 fresh.annun = {label: enum_name(st.annunciators, f) for f, label in ANNUN}
             self._log_flight_state(fresh, st)
-            if fresh.ship != self._vtol_ship:
-                self._vtol_ship, self._vtol_first, self._vtol_seen_change = fresh.ship, fresh.vtol, False
-            elif fresh.vtol != self._vtol_first:
-                self._vtol_seen_change = True
-            if not self._vtol_seen_change:
-                fresh.vtol = None
+            if fresh.ship != self._moves_ship:
+                self._moves_ship, self._moves_seen = fresh.ship, set()
+                self._moves_first = {}
+            for part in ("vtol", "transform"):       # (the same goes for a ship that doesn't transform)
+                value = getattr(fresh, part)
+                if self._moves_first.get(part) is None:
+                    self._moves_first[part] = value          # the first thing it says, whenever that comes
+                elif value is not None and value != self._moves_first[part]:
+                    self._moves_seen.add(part)
+                if part not in self._moves_seen:
+                    setattr(fresh, part, None)
         if act is not None:
             if act.HasField("environment"):
                 fresh.breathable = act.environment.breathable_atmosphere

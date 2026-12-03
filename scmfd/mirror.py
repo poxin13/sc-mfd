@@ -26,7 +26,7 @@ MAX_SIZE = 2048        # largest picture to accept, in pixels
 # what the Settings tab can change: tray-menu commands, such as "flash:50" or "auto:off"
 COMMANDS = frozenset({"auto", "off_after", "wake", "backlight", "lights", "flash", "alert-test", "animation",
                       "play-animation", "sound", "sound-volume", "sound-test", "startup", "gamelog", "telemetry-on",
-                      "signal-lost", "effect", "auto-panels"})
+                      "signal-lost", "effect", "auto-panels", "ships", "ships-update", "update-check", "check-update", "alert-hit", "alert-missile"})
 MAX_COMMANDS, MAX_COMMAND = 20, 600     # at once, and letters in each
 
 

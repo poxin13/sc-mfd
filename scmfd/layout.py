@@ -1,8 +1,7 @@
 """Where widgets go in the middle of the screen. This file only works out positions; widgets.py does the drawing.
 
 There are three areas, and widgets stack from top to bottom in each one. A panel whose widgets don't fit is refused, so
-they can never overlap each other, the button labels, the prompts or MISL CLR. All sizes are fractions of the
-visible square."""
+they can never overlap each other, the button labels or the prompts. All sizes are fractions of the visible square."""
 import copy
 from typing import NamedTuple
 
@@ -37,8 +36,6 @@ AREAS = {
     "middle": Area("Middle", 0.26 + 12 / 768, 0.535, 0.74),
     "bottom": Area("Bottom", 0.6600, 0.8300, 0.72),
 }
-# MISL CLR can appear on the left below this line, so only a narrow widget can go there
-MISL_LINE, MISL_WIDTH = 0.785, 0.34
 SIZES = {"small": 0.85, "normal": 1.0, "large": 1.2}
 KINDS = {
     "ship": Kind("Ship name", "The ship you're flying", "Ship", 0.044, 0.50),
@@ -126,17 +123,13 @@ def arrange(name, items):
         extra = 0.0
     shrink = min(1.0, (room - needed) / gaps) if gaps else 1.0
     total = needed + gaps * shrink + extra
-    # centred, or at the top if that's the only way, or at the top without gaps as a last resort
-    for start, squeeze in ((area.start + max(0.0, room - total) / 2, shrink), (area.start, shrink), (area.start, 0.0)):
-        out, y = [], start
-        for k, (item, (height, _)) in enumerate(zip(items, sizes)):
-            y += spaces[k] * squeeze
-            bottom = y + height + (extra if KINDS[item["type"]].fills else 0.0)
-            out.append((y, min(bottom, area.end)))
-            y = bottom
-        if name != "bottom" or all(b <= MISL_LINE + 1e-9 or w <= MISL_WIDTH for (_, b), (_, w) in zip(out, sizes)):
-            return out
-    raise LayoutError("Only something narrow fits at the very bottom, because MISL CLR can appear there")
+    out, y = [], area.start + max(0.0, room - total) / 2          # centred in its area
+    for k, (item, (height, _)) in enumerate(zip(items, sizes)):
+        y += spaces[k] * shrink
+        bottom = y + height + (extra if KINDS[item["type"]].fills else 0.0)
+        out.append((y, min(bottom, area.end)))
+        y = bottom
+    return out
 
 
 def arrange_all(widgets):
@@ -196,6 +189,11 @@ def clean_widget(item):
         if not isinstance(assists, dict) or not all(k in ASSISTS and isinstance(v, bool) for k, v in assists.items()):
             raise LayoutError("The flight assists must each be on or off")
         out["assists"] = {k: assists[k] for k in ASSISTS if k in assists}
+    if name == "warnings" and item.get("doors") is not None:
+        if not isinstance(item["doors"], bool):
+            raise LayoutError("The door warnings must be on or off")
+        if not item["doors"]:
+            out["doors"] = False        # (they're on unless a panel says otherwise)
     if name == "note":
         out["text"] = _text(item.get("text", ""))
         color = item.get("color", "info")

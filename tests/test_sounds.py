@@ -239,7 +239,7 @@ mixer.played.clear()
 tel.annun = {"HIT": "MAJOR_FLASHING", "MISL": "MAJOR_FLASHING"}
 step(6.0)
 assert app.misl_alert and app.hit_until > app.t and not mixer.played, "HIT and missile warnings never do"
-assert heard("inner16") == ["press"] and not app.misl_alert, "MISL CLR is a button, so it does"
+assert heard("osb18") == ["press"] and not app.misl_alert, "MISL CLR is a button, so it does"
 tel.annun = {}
 mixer.played.clear()
 app.preview_alert("hit")

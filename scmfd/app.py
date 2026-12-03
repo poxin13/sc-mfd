@@ -2,6 +2,7 @@
 render loop."""
 import argparse
 import ctypes
+import json
 import math
 import random
 import logging
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
 from pathlib import Path
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -18,8 +20,8 @@ os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
 
 import pygame  # noqa: E402
 
-from . import __version__, checks, panel as panels, startup, styles, winmon  # noqa: E402
-from .config import DATA, FROZEN, ROOT, load_config, load_state, program, save_config, save_state  # noqa: E402
+from . import __version__, alerts, checks, panel as panels, startup, styles, winmon  # noqa: E402
+from .config import DATA, FROZEN, ROOT, load_config, load_state, program, save_config, save_state, switch_position  # noqa: E402
 from .crt import CrtCollapse, CrtStartup  # noqa: E402
 from .effects import LINK_TYPE_S, NAMES as EFFECT_NAMES, Effects, level as fx_level  # noqa: E402
 from .hw import InputManager, vidpid  # noqa: E402
@@ -29,11 +31,13 @@ from .gamelog import GameLog  # noqa: E402
 from .lights import Lights, percent_to_level  # noqa: E402
 from .book import Book, panel_popup  # noqa: E402
 from .mirror import Mirror, usable as editor_may_ask  # noqa: E402
-from .pages import MISL_CLEAR_INNER, CalPage, HSIPage, MenuPage, ShipPage, SysPage, TestPage, norm_label  # noqa: E402
+from .pages import CalPage, HSIPage, MenuPage, ShipPage, SysPage, TestPage, norm_label  # noqa: E402
 from .power import GameWatch, PowerRules, reached_menu  # noqa: E402
+from .release import PAGE as RELEASE_PAGE, Releases  # noqa: E402
 from .render import (BASE, BLACK_MARK_PX, EDGE_LINE_PX, MARK_PX, Painter, apply_glow, inner_anchor, inner_edge_point, osb_anchor,  # noqa: E402
                      osb_edge_point, osb_hit)
 from .screen import Screen, find_screen  # noqa: E402
+from .ships import ShipList  # noqa: E402
 from .sctelemetry import GameTelemetry  # noqa: E402
 from .situation import Situation, describe as describe_situation  # noqa: E402
 from .sounds import KINDS as SOUND_KINDS, STYLES as SOUND_STYLES, VOLUMES as SOUND_VOLUMES, ButtonSounds  # noqa: E402
@@ -64,7 +68,8 @@ LIGHT_CHOICES, OFF_AFTER_CHOICES, WAKE_CHOICES = (0, 10, 25, 50, 75, 100), (1, 5
 FLASH_CHOICES = (25, 50, 75, 100)     # how bright the button lights flash during an alert, if you've chosen that
 FADE_STEPS_HZ = 20                    # the missile fade changes the lights at most this often (each is a USB command)
 REFUEL_NEWS_S = 60                    # REFUEL COMPLETE only for one this recent, not old ones already in Game.log
-FLASH_PREVIEW_S = (1.5, 2.5)          # choosing a brightness shows it: HIT's blink, then the missile fade
+FLASH_PREVIEW_S = (1.5, 2.5)          # choosing a brightness shows it: HIT, then the missile fade
+HIT_TEST_S = 2.0                      # a test of HIT is as if the game's HIT light were on this long
 SIGNAL_LOST_S = 5.0                  # after an eject: SIGNAL LOST, this long (any button ends it sooner)
 SHIPS_KEPT = 20                       # ships you've sat in, newest first, for the editor to suggest
 EJECT_WATCH_S = 3.0                   # after EJECT is sent: how long the game has to say you've left the ship
@@ -149,7 +154,7 @@ class App:
         self.args = args
         self.cfg = load_config(write_back=not args.snapshot) if cfg is None else cfg
         st = {} if args.snapshot else load_state()
-        self.profile = int(st.get("profile", 1)) if str(st.get("profile", 1)) in "123" else 1
+        self.profile = switch_position(st)
         self.book = Book(store, st.get("panels")) if store is not None else None
         self.panel_id = self.panel_used = None      # the panel that's loaded, and what was in it
         self.panel_guard = -1.0
@@ -161,7 +166,7 @@ class App:
         self.window_mode = bool(args.window)
         self.running = True
         self.t = 0.0
-        self.brt = min(1.0, max(0.05, float(st.get("brt", 1.0))))
+        self.brt = max(0.05, _seconds(st.get("brt", 1.0), 1.0, 1.0))
         self.off_switch = False
         try:
             self.glow = max(0.0, min(GLOW_MAX, float(st.get("glow", self.cfg["display"]["glow"]))))
@@ -203,11 +208,15 @@ class App:
         self._ready_session = None       # the launch of Star Citizen that has reached its menu
         self._off_again = []             # when to send "off" again, see OFF_AGAIN_S
         self._knob_last, self._knob_dir = -9.0, 0
-        self.profile_pages = {int(k): v for k, v in st.get("profile_pages", {}).items() if k in ("1", "2", "3")}
+        pages_used = st.get("profile_pages") if isinstance(st.get("profile_pages"), dict) else {}
+        self.profile_pages = {int(k): v for k, v in pages_used.items() if k in ("1", "2", "3") and isinstance(v, str)}
         self.popup = None
         self.osb_flash = (0, -1.0)
         self.inner_flash = (0, -1.0)
-        self.hit_until = -1.0          # HIT frame flashes until then
+        self.hit_until = -1.0          # the HIT alert is up until then
+        self.hit_at = -99.0            # when its latest pulse began (every style but blink: see alerts.py)
+        self.hit_test_until, self._hit_lit = -1.0, False
+        self.alert_styles = alerts.clean(self.cfg.get("alerts"))      # {"hit": style, "missile": style}
         self.misl_ignored = False      # missile warning cleared by the button
         self.misl_alert = False
         self.misl_preview_until = -1.0
@@ -227,7 +236,12 @@ class App:
         self._map_autostarted = False
         tcfg = self.cfg["telemetry"]
         self.game_tlm = GameTelemetry(tcfg.get("address", "127.0.0.1:2942")) if tcfg.get("enabled", True) else None
-        self.tel = LiveTelemetry(self.game_tlm)
+        ships = self.cfg.get("ships") or {}
+        # each ship's usual name and ejection seats, as hints. It only uses the internet in the MFD app itself.
+        self.ship_list = ShipList(DATA, network=self.hardware, use=ships.get("enabled", True), update=ships.get("update", True))
+        self.tel = LiveTelemetry(self.game_tlm, self.ship_list)
+        # is there a newer version of the app? Like the ship list, only the MFD app itself ever asks
+        self.releases = Releases(network=self.hardware, check=(self.cfg.get("updates") or {}).get("check", True))
         self.hw = InputManager(self.cfg)
         self.keys = keys if keys is not None else KeySender(
             hold_ms=int(self.cfg["sc_keys"].get("hold_ms", 60)),
@@ -265,6 +279,8 @@ class App:
             self._start_hardware()
         if self.hangar is not None:
             self.hangar.start()
+        self.ship_list.start()
+        self.releases.start()
         if self.gamelog is not None:
             if self.args.snapshot:
                 self.gamelog.poll()  # one synchronous read for the PNGs
@@ -504,19 +520,25 @@ class App:
             self.tray.show(f"SC MFD - {self._status()}", self.tray_menu(), on)
 
     def _light_level(self, on):
-        """The button lights' level: your usual one, or flashing with a HIT or missile alert if you've chosen that.
-        HIT blinks exactly like the screen's border, and a missile fades like it. Off when the MFD is off."""
+        """The button lights' level: your usual one, or following a HIT or missile alert if you've chosen that. HIT
+        flashes exactly as the screen's border does. A missile fades in and out, whichever style its border has: the
+        lights are one backlight, so nothing can move round them. A missile warning always wins. Off when the MFD is
+        off."""
         if not on:
             return 0
         # after an eject, or once you're dead, the ship's alerts aren't yours
         if self.alert_flash and self.t >= self.signal_lost_until and not self.fx.alerts_hidden:
-            bright, since = percent_to_level(self.alert_flash), self.t - self._flash_preview_at
-            hit_preview, fade_preview = since < FLASH_PREVIEW_S[0], since < sum(FLASH_PREVIEW_S)
-            if self.t < self.hit_until or hit_preview:
-                return bright if self._hit_blink_on() else 0
-            if self.misl_alert or fade_preview:
-                # in steps, so the lights aren't told something new every frame
-                return round(bright * self._missile_fade(math.floor(self.t * FADE_STEPS_HZ) / FADE_STEPS_HZ))
+            bright, since, hit = percent_to_level(self.alert_flash), self.t - self._flash_preview_at, self.alert_styles["hit"]
+            # in steps, so the lights aren't told something new every frame
+            fade = round(bright * alerts.missile_light(math.floor(self.t * FADE_STEPS_HZ) / FADE_STEPS_HZ))
+            if self.misl_alert:
+                return fade
+            if self.t < self.hit_until:
+                return round(bright * alerts.hit_level(hit, self.t - self.hit_at, self.t))
+            if since < FLASH_PREVIEW_S[0]:          # choosing a brightness shows it: HIT, then the missile fade
+                return round(bright * alerts.hit_level(hit, since % alerts.PULSE_S, self.t))
+            if since < sum(FLASH_PREVIEW_S):
+                return fade
         # dimmed while the game isn't in front, or once you're dead, and coming up with the data link
         return self.fx.light_level(percent_to_level(self.lights), percent_to_level(min(self.lights, LIGHT_STEP)))
 
@@ -524,10 +546,7 @@ class App:
         """HIT's border blinks four times a second: is it on now?"""
         return (self.t * 4.0) % 1 < 0.6
 
-    @staticmethod
-    def _missile_fade(t):
-        """How bright the missile border is at time t, from 0.35 to 1: it fades in and out about once a second."""
-        return 0.35 + 0.65 * (0.5 + 0.5 * math.sin(t * 2 * math.pi * 1.2))
+    _missile_fade = staticmethod(alerts.missile_light)
 
     # ---- saved panels and Show on MFD ------------------------------------------------
     def go_home(self):
@@ -793,9 +812,60 @@ class App:
             SEPARATOR,
             Item(f"Turn screen and button lights {'off' if self.power.on else 'on'}", "toggle", default=True),
             SEPARATOR,
+            self._version_item(),
             Item("Restart the MFD app", "restart"),
             Item("Exit", "exit"),
         )
+
+    def _version_item(self):
+        """The tray menu's line about updates: a newer version that's available, or checking for one now."""
+        found = self.releases
+        if found.newer:
+            return Item(f"Update available: version {found.newer} (open the download page)", "download")
+        if found.checking:
+            return Item("Checking for updates\u2026", enabled=False)
+        if found.error:
+            return Item("Update check failed: check now", "check-update")
+        if found.checked:
+            return Item(f"Version {__version__} is up to date: check now", "check-update")
+        return Item(f"Check for updates (version {__version__})", "check-update")
+
+    def open_editor(self):
+        """MENU's EDITOR button: the same as the tray menu's."""
+        self.on_tray("editor")
+        self.popup_text("OPENING THE EDITOR\nON YOUR PC", 2.5)
+
+    def _telemetry_windows(self):
+        """Is the game's telemetry switched on in Windows? It's asked again now and then."""
+        if self.clock() - self._telemetry_at > SETTINGS_RESEND_S:
+            self._telemetry_at = self.clock()
+            self._telemetry = (checks.telemetry_enabled(), self._telemetry[1])
+        return self._telemetry[0]
+
+    def _setup_state(self):
+        """What can be checked about your setup, for the Settings tab's Setup list and MENU."""
+        tlm, gl = self.game_tlm, self.gamelog
+        return {
+            "gamelog": {"chosen": str(self.cfg["gamelog"].get("path") or ""), "reading": (gl.path or "") if gl else "",
+                        "problem": self._gamelog_problem},
+            "telemetry": {"windows": self._telemetry_windows(), "note": self._telemetry[1], "live": bool(self.tel.live),
+                          "status": tlm.status if tlm is not None else "OFF"},
+            "mfd": {"controls": self.hw.mfd is not None, "screen": self.mon is not None and not self._mon_missing,
+                    "mapped": bool(self.cfg["controls"].get("mapped")),
+                    "calibrated": isinstance(self.cfg["display"].get("viewport"), list)},
+        }
+
+    def setup_left(self):
+        """What's still to do on the editor's Setup list, for MENU. None where that can't be known: a preview window has
+        no MFD to set up."""
+        if not self.hardware:
+            return None
+        folder = self.book.store.folder if self.book is not None else DATA
+        try:        # the editor's own tick for "I've checked the keys"
+            ticked = json.loads((folder / "editor-settings.json").read_text(encoding="utf-8")).get("keys_checked") is True
+        except (OSError, ValueError, AttributeError):
+            ticked = False
+        return checks.setup_left(self._setup_state(), ticked)
 
     def _backlight_steps(self):
         """[(level, label), ...]: the screen's own brightness steps. A screen with a few (this MFD's has 9) shows each one,
@@ -814,10 +884,7 @@ class App:
 
     def settings_state(self):
         """What the editor's Settings tab shows: your settings, and what can be checked about your setup."""
-        rules, screen, tlm, gl = self.power, self.mfd_screen, self.game_tlm, self.gamelog
-        if self.clock() - self._telemetry_at > SETTINGS_RESEND_S:
-            self._telemetry_at = self.clock()
-            self._telemetry = (checks.telemetry_enabled(), self._telemetry[1])
+        rules, screen, found = self.power, self.mfd_screen, self.releases
         return {
             "auto": rules.auto, "off_after": rules.off_after_min, "wake": rules.wake_min,
             "off_after_choices": sorted({*OFF_AFTER_CHOICES, rules.off_after_min}),
@@ -826,20 +893,20 @@ class App:
             "backlight_levels": [list(level) for level in self._backlight_steps()],
             "lights": self.lights, "lights_choices": sorted({*LIGHT_CHOICES, self.lights}),
             "flash": self.alert_flash, "flash_choices": [0, *FLASH_CHOICES],
+            "alert_hit": self.alert_styles["hit"], "alert_hit_choices": [list(x) for x in alerts.HIT.items()],
+            "alert_missile": self.alert_styles["missile"], "alert_missile_choices": [list(x) for x in alerts.MISSILE.items()],
             "animation": bool(self.cfg["startup_animation"].get("enabled", True)),
             "signal_lost": bool(self.cfg["eject"].get("signal_lost", True)),
             "effects": {name: self.fx.on(name) for name in EFFECT_NAMES},
             "auto_panels": bool(self.cfg["auto_panels"].get("enabled", True)),
+            "ships": {"use": self.ship_list.use, "update": self.ship_list.update, "count": len(self.ship_list.ships),
+                      "made": self.ship_list.ships.made, "game": self.ship_list.ships.game},
             "sound": self.sounds.style, "sounds": [list(x) for x in SOUND_STYLES.items()], "volume": self.sounds.volume,
             "volumes": list(SOUND_VOLUMES), "sound_problem": bool(self.sounds.problem),
             "startup": bool(self._starts_with_windows),
-            "gamelog": {"chosen": str(self.cfg["gamelog"].get("path") or ""), "reading": (gl.path or "") if gl else "",
-                        "problem": self._gamelog_problem},
-            "telemetry": {"windows": self._telemetry[0], "note": self._telemetry[1], "live": bool(self.tel.live),
-                          "status": tlm.status if tlm is not None else "OFF"},
-            "mfd": {"controls": self.hw.mfd is not None, "screen": self.mon is not None and not self._mon_missing,
-                    "mapped": bool(self.cfg["controls"].get("mapped")),
-                    "calibrated": isinstance(self.cfg["display"].get("viewport"), list)},
+            "version": {"have": __version__, "newer": found.newer, "check": found.check, "checking": found.checking,
+                        "checked": found.checked is not None, "problem": found.error is not None},
+            **self._setup_state(),
         }
 
     def _update_settings(self):
@@ -927,6 +994,14 @@ class App:
                 save_config(self.cfg)
                 if flash:
                     self._flash_preview_at = self.t      # so you can see it
+        elif name in ("alert-hit", "alert-missile") and value in alerts.STYLES[name[6:]]:
+            kind = name[6:]
+            self.alert_styles[kind] = value
+            self.cfg["alerts"] = dict(self.alert_styles)
+            save_config(self.cfg)
+            if not self.power.on and not self.power.button(now):
+                self.power.set(True, now)        # (so you can see it)
+            self.preview_alert(kind)             # choosing one shows it
         elif name == "alert-test" and value in ("hit", "missile"):
             if not self.power.on and not self.power.button(now):
                 self.power.set(True, now)        # (so you can see it)
@@ -941,6 +1016,21 @@ class App:
         elif name == "auto-panels" and value in ("on", "off"):
             self.cfg["auto_panels"]["enabled"] = value == "on"
             save_config(self.cfg)
+        elif name in ("ships", "ships-update") and value in ("on", "off"):
+            which = "enabled" if name == "ships" else "update"
+            self.cfg.setdefault("ships", {})[which] = value == "on"
+            save_config(self.cfg)
+            self.ship_list.choose(**{"use" if name == "ships" else "update": value == "on"})
+            self.tel._named.clear()            # the ship you're in is named again, with or without the list
+        elif name == "update-check" and value in ("on", "off"):
+            self.cfg.setdefault("updates", {})["check"] = value == "on"
+            save_config(self.cfg)
+            self.releases.choose(value == "on")
+        elif name == "check-update":
+            self.releases.check_now()
+        elif name == "download":
+            # always this project's own releases page, never an address from GitHub's reply. Nothing is downloaded
+            webbrowser.open(RELEASE_PAGE)
         elif name == "effect":
             which, _, on = value.partition(":")
             if which in EFFECT_NAMES and on in ("on", "off"):
@@ -1061,14 +1151,9 @@ class App:
 
     def press_inner(self, i):
         """One of the 16 inner buttons in the gaps. Pages decide what they do."""
-        misl = i == MISL_CLEAR_INNER and self._misl_button()
-        if not misl and self._too_soon():
+        if self._too_soon():
             return
         self.inner_flash = (i, self.t)
-        if misl:
-            self.misl_ignored = True
-            self.misl_preview_until = -1.0      # a test ends now, so a real missile warning straight after it still shows
-            return
         self.page.on_inner(i)
 
     def _too_soon(self):
@@ -1077,8 +1162,12 @@ class App:
 
     def _update_alerts(self):
         annun = self.tel.annun if self.tel.live else {}
-        if _lit(annun.get("HIT")):
+        lit = _lit(annun.get("HIT")) or self.t < self.hit_test_until
+        if lit and self.alert_styles["hit"] == "blink":
             self.hit_until = self.t + HIT_HOLD_S
+        elif lit and (not self._hit_lit or self.t - self.hit_at >= alerts.PULSE_S):
+            self._hit_pulse()        # when the game's HIT light comes on, and again for as long as it stays on
+        self._hit_lit = lit
         misl = _lit(annun.get("MISL")) or self.t < self.misl_preview_until
         if not misl:
             self.misl_ignored = False   # cleared warnings re-arm once the game drops them
@@ -1095,23 +1184,37 @@ class App:
                 log.info("Landing Services finished refuelling")
                 self.popup_text("REFUEL COMPLETE", 4.0)
 
+    def _hit_pulse(self):
+        """One pulse of the HIT alert, in every style but blink. The alert stays up until the next one is due, so the
+        border doesn't come and go between them."""
+        self.hit_at = self.t
+        self.hit_until = self.t + max(alerts.PULSE_S, alerts.HIT_LASTS[self.alert_styles["hit"]])
+
     def preview_alert(self, kind):
-        """TEST page buttons: show an alert without being shot at."""
+        """A test of an alert, without being shot at: TEST's buttons, and the Settings tab's."""
         if kind == "hit":
-            self.hit_until = self.t + HIT_HOLD_S
+            self.misl_preview_until = -1.0      # a missile warning always wins, so a test of one ends first
+            if self.alert_styles["hit"] == "blink":
+                self.hit_until = self.t + HIT_HOLD_S
+            else:
+                self.hit_test_until, self._hit_lit = self.t + HIT_TEST_S, True
+                self._hit_pulse()
         else:
             self.misl_preview_until, self.misl_ignored = self.t + 8.0, False
 
     def _misl_button(self):
-        """The clear button shows while a missile warning is up, on pages that leave it free."""
-        return self.misl_alert and not self.page.exclusive and MISL_CLEAR_INNER not in self.page.inner_labels()
+        """While a missile warning is up, MENU's button is MISL CLR instead, on the pages where it would open MENU."""
+        return self.misl_alert and not self.page.exclusive and self.page.menu_button and 18 not in self.page.labels()
 
     def press_osb(self, n):
         menu = n == 18 and self.page.menu_button and 18 not in self.page.labels()
         if not menu and self._too_soon():
             return
         self.osb_flash = (n, self.t)
-        if menu:
+        if menu and self._misl_button():
+            self.misl_ignored = True            # MISL CLR: the warning goes, and MENU is back on this button
+            self.misl_preview_until = -1.0      # a test ends now, so a real missile warning straight after it still shows
+        elif menu:
             self.goto("MENU")
         else:
             self.page.on_osb(n)
@@ -1288,7 +1391,32 @@ class App:
             if m and m.get("action") == "brightness":
                 self.set_brt_axis(e[2], m)
 
+    def _own_job(self, act):
+        """What one of the MFD's other controls (DAY/NGT, SYM, CONT, GAIN) does instead of its usual job, if you've given
+        it one in the editor. Only while your panel is showing: on MENU and the other pages, and while the editor's
+        preview is on the MFD, each control does its usual job, so nothing of yours is ever sent from there."""
+        if self.book is None or self.mirroring or self.page is not self.pages["SHIP"]:
+            return None
+        return self.book.controls.get(act)
+
+    def _do_own_job(self, act, job):
+        does, page = job["does"], self.pages["SHIP"]
+        if does == "keys":
+            if not self._too_soon():
+                page.send_own(job["keys"], job.get("name") or panels.CONTROLS[act][0].upper())
+        elif does in ("panel_next", "panel_prev"):
+            self.step_panel(+1 if does == "panel_next" else -1)
+        elif does == "open":
+            self.open_panel(job.get("panel", ""))
+        elif does == "stopwatch":
+            page.toggle_stopwatch()
+
     def do_action(self, act, down, quiet=False):
+        job = self._own_job(act)
+        if job is not None:
+            if down:
+                self._do_own_job(act, job)
+            return
         if act.startswith("osb") or act.startswith("inner"):
             if down:
                 try:
@@ -1581,13 +1709,9 @@ class App:
         lay, inset, fs = self.osb_layout(), osb["inset"] * S / BASE, osb["font_size"]
         labels = dict(self.page.labels())
         if self.page.menu_button and 18 not in labels:
-            labels[18] = "MENU"
+            # MENU is dim: it's on every page, and it isn't one of the ship's buttons. It's lit while you're in MENU
+            labels[18] = ("MISL\nCLR", True, "missile") if self._misl_button() else ("MENU", False, "dim")
         inner = dict(self.page.inner_labels())
-        misl_lift = 0
-        if self._misl_button():
-            inner[MISL_CLEAR_INNER] = ("MISL\nCLR", True, "missile")
-            if 19 in labels or 20 in labels:   # too tight between them: raise it, with a longer line
-                misl_lift = p.px(72)
         slider = self.page.slider_parts(S)
         osb10 = None   # right edge of the top-right label (when filled), so the clock can avoid it
         for where, edge, labs, flash_state in (
@@ -1596,8 +1720,6 @@ class App:
             for n, lab in labs.items():
                 text, boxed, color = norm_label(lab)
                 x, y, anchor = where(n, S, lay, inset)
-                lift = misl_lift if where is inner_anchor and n == MISL_CLEAR_INNER else 0
-                y -= lift
                 black = where is inner_anchor
                 ex, ey, side = edge(n, S, lay)
                 thin = "prompt" if color == "prompt_fill" else color
@@ -1609,9 +1731,7 @@ class App:
                 if look == "words":
                     text, look = "INC" if text == "+" else "DEC", None
                 bent = look == "bent_arrows" and side in "LR"
-                if lift:     # raised label: a line from the edge of the screen up to it
-                    pygame.draw.line(sym, tick, (ex, ey), (ex, ey - (inset - p.px(8) + lift)), p.px(3))
-                elif self.page.osb_ticks and inset >= p.px(22) and not bent and part != "end":
+                if self.page.osb_ticks and inset >= p.px(22) and not bent and part != "end":
                     if self.style["marks"] == "upright" and self.style["black_marks"] == "12":
                         self._draw_mark(sym, ex, ey, side, black, tick)
                     else:
@@ -1777,26 +1897,47 @@ class App:
             top = round(ey) - h // 2
         pygame.draw.rect(sym, color, (left, top, w, h))
 
-    def _alert_color(self):
-        """Colour of the alert frame right now, or None when there's no alert.
-        HIT: red, flickering fast. Missile: orange, pulsing slowly. Just the edge of the
-        screen, no flash of the whole display. None during SIGNAL LOST: you've ejected, so they're not yours any more."""
+    def _alert_look(self):
+        """The alert that's up, in the style you've chosen (see alerts.py): (its color, how bright the whole frame is
+        from 0 to 1, the parts of the frame that are brighter). None when there's no alert. HIT is red and sudden, a
+        missile is orange and keeps going, and a missile warning always wins. Just the edge of the screen, never a
+        flash of the whole display. None during SIGNAL LOST: you've ejected, so they're not yours any more."""
         if self.t < self.signal_lost_until or self.fx.alerts_hidden:
             return None
-        if self.t < self.hit_until:
-            # black between flashes, so the button ticks underneath don't blink as well
-            return self.paint.color("alert") if self._hit_blink_on() else (0, 0, 0)
         if self.misl_alert:
-            k = self._missile_fade(self.t)
-            r, g, b = self.paint.color("missile")
-            return int(r * k), int(g * k), int(b * k)
+            return (self.paint.color("missile"), *alerts.missile_look(self.alert_styles["missile"], self.t))
+        if self.t < self.hit_until:
+            return (self.paint.color("alert"), *alerts.hit_look(self.alert_styles["hit"], self.t - self.hit_at, self.t))
         return None
 
+    def _alert_color(self):
+        """Colour of the whole alert frame right now, or None when there's no alert. Black between flashes, so the
+        button ticks underneath don't flash as well."""
+        look = self._alert_look()
+        if look is None:
+            return None
+        (r, g, b), k, _ = look
+        return (r, g, b) if k >= 1 else (int(r * k), int(g * k), int(b * k))
+
     def _draw_alert_frame(self, sym, S, color):
-        """Solid band whose inner edge breaks up into dimmer and dimmer lines, on black."""
+        """Solid band whose inner edge breaks up into dimmer and dimmer lines, on black. Then the parts of it that
+        are brighter than the rest: the segments of a missile warning that move, or HIT's corners."""
         self._ring(sym, S, 0, FRAME_PX, (0, 0, 0))
         for offset, width, level in FRAME_BANDS:
             self._ring(sym, S, offset, width, tuple(int(c * level) for c in color[:3]))
+        look = self._alert_look()
+        if look is None or not look[2]:
+            return
+        for offset, width, band in FRAME_BANDS:
+            o, w = round(offset * S / BASE), max(1, round(width * S / BASE))
+            length = S - 2 * o
+            for start, end, level in look[2]:
+                rgb = tuple(int(c * band * level) for c in look[0][:3])
+                for side, a, b in alerts.pieces(start, end):
+                    a, b = round(a * length), round(b * length)
+                    if b > a:
+                        pygame.draw.rect(sym, rgb, ((o + a, o, b - a, w), (S - o - w, o + a, w, b - a),
+                                                    (S - o - b, S - o - w, b - a, w), (o, S - o - b, w, b - a))[side])
 
     def _clear_frame_gaps(self, sym, S):
         """The glow bleeds into the gaps between the lines; make them black again."""

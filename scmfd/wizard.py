@@ -1,5 +1,10 @@
 """Button-mapping wizard: walks through every control on the MFD and records which
-Windows button / axis it sends. Writes the result to config.json."""
+Windows button / axis it sends. Writes the result to config.json.
+
+There's always a way out, and it's always on the screen. If the MFD is already mapped, MAP asks before it starts,
+and BACK (MENU's button) leaves. Once it has started, holding any button around the screen for 3 seconds leaves, with
+a countdown while you hold. Either way the mapping you had is kept."""
+import math
 from dataclasses import dataclass
 
 from .config import save_config
@@ -9,6 +14,8 @@ from .pages import Page, draw_title
 OSB_ORDER = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 5, 4, 3, 2, 1]
 INNER_ORDER = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 4, 3, 2, 1]
 HOLD_CANCEL_S = 3.0
+HOLD_SHOWN_S = 0.6       # a hold this long is on purpose, so the countdown shows
+START_OSB, BACK_OSB = 13, 18       # on the screen before it starts: MAP's own button again, and MENU's
 
 
 @dataclass
@@ -54,6 +61,11 @@ class MapWizard(Page):
     transient = True
 
     def on_enter(self):
+        # with a mapping to go back to, it asks first. On a new MFD there's nothing to keep, so it just starts
+        self._begin_again(intro=bool(self.app.cfg["controls"].get("mapped")))
+
+    def _begin_again(self, intro=False):
+        self.intro = intro
         self.steps = build_steps()
         self.i = 0
         self.buttons = {}        # 0-based button -> action
@@ -61,6 +73,7 @@ class MapWizard(Page):
         self.knob_axis = None    # (axis, invert) when BRT is analog
         self.axis_off = None
         self.done = False
+        self.saved = True
         self.msg, self.msg_until = "", -1.0
         self.last = ""
         self.armed = (None, -1.0)   # (command, until) waiting for its confirming press
@@ -95,7 +108,7 @@ class MapWizard(Page):
         if cmd == "cancel":
             self.app.cancel_mapping()
         else:
-            self.on_enter()
+            self._begin_again()
             self.app.popup_text("MAPPING RESTARTED")
 
     def update(self, dt):
@@ -130,7 +143,7 @@ class MapWizard(Page):
         cfg["controls"]["mapped"] = True
         if self.axis_off is not None:
             cfg["brightness"]["axis_off_threshold"] = round(self.axis_off, 3)
-        save_config(cfg)
+        self.saved = save_config(cfg) is not False      # if not, the new mapping still works until the app closes
         self.done = True
 
     # ---- input --------------------------------------------------------------
@@ -141,6 +154,13 @@ class MapWizard(Page):
             if not down:
                 if self.hold and self.hold[0] == b:
                     self.hold = None
+                return
+            if self.intro:
+                act = self.app.hw.button_action(b)        # nothing has changed yet, so the buttons are still as they were
+                if act == f"osb{BACK_OSB}":
+                    self.app.goto("MENU")
+                elif act == f"osb{START_OSB}":
+                    self._begin_again()
                 return
             self._button(b)
             # Holding a green/inner button cancels. Switches are never green buttons,
@@ -217,6 +237,8 @@ class MapWizard(Page):
 
     # ---- display ------------------------------------------------------------
     def labels(self):
+        if self.intro:
+            return {START_OSB: "START", BACK_OSB: ("BACK", True)}
         if self.done:
             return {18: ("DONE", True), 16: "REDO"}
         st = self.step
@@ -251,6 +273,13 @@ class MapWizard(Page):
         p = self.p
         S = s.get_width()
         draw_title(self, s, "BUTTON MAPPING")
+        if self.intro:
+            p.text(s, "THIS TEACHES THE APP EVERY BUTTON,\nSWITCH AND KNOB ON THE MFD AGAIN,\nONE AT A TIME", (S / 2, S * 0.30), size=22)
+            p.text(s, "ONLY NEEDED IF BUTTONS DO THE WRONG THING.\nIF THE LABELS JUST DON'T LINE UP, USE CAL INSTEAD", (S / 2, S * 0.44),
+                   size=17, color="dim")
+            p.text(s, "YOU KEEP THE MAPPING YOU HAVE NOW\nUNTIL THE LAST STEP IS DONE", (S / 2, S * 0.56), size=20)
+            p.text(s, "PRESS START TO BEGIN, OR BACK TO LEAVE", (S / 2, S * 0.70), size=20, color="dim")
+            return
         if self.done:
             self._draw_summary(s)
             return
@@ -271,12 +300,18 @@ class MapWizard(Page):
             hint = "NO SUCH CONTROL? PRESS SKIP"
         else:
             hint = ("BUTTONS ARE MAPPED CLOCKWISE\nFROM THE TOP LEFT\n\n"
-                    "MARKER A LITTLE OFF? PRESS THE NEAREST\nBUTTON - LINE THEM UP IN CAL AFTERWARDS\n\n"
-                    "HOLD ANY GREEN BUTTON 3 S TO CANCEL")
-        p.text(s, hint, (S / 2, S * 0.58), size=17, color="dim")
+                    "MARKER A LITTLE OFF? PRESS THE NEAREST\nBUTTON - LINE THEM UP IN CAL AFTERWARDS")
+        p.text(s, hint, (S / 2, S * 0.57), size=17, color="dim")
         if self.app.t < self.msg_until:
-            p.text(s, self.msg, (S / 2, S * 0.72), size=20, color="warn")
-        p.text(s, self.last, (S / 2, S * 0.80), size=16, color="dim")
+            p.text(s, self.msg, (S / 2, S * 0.69), size=20, color="warn")
+        p.text(s, self.last, (S / 2, S * 0.75), size=16, color="dim")
+        # the way out, at every step. While a button is held, it counts down
+        held = self.app.t - self.hold[1] if self.hold else 0.0
+        if held >= HOLD_SHOWN_S:
+            left = max(1, math.ceil(HOLD_CANCEL_S - held - 1e-6))
+            p.text(s, f"KEEP HOLDING TO LEAVE  {left}", (S / 2, S * 0.82), size=22, color="warn")
+        else:
+            p.text(s, "TO LEAVE: HOLD ANY BUTTON AROUND\nTHE SCREEN FOR 3 SECONDS", (S / 2, S * 0.82), size=17)
 
     def _draw_summary(self, s):
         p = self.p
@@ -295,7 +330,11 @@ class MapWizard(Page):
         rows = [("OSB BUTTONS", str(osbs)), ("INNER BUTTONS", str(inner)), ("BRT KNOB", brt),
                 ("KNOB PUSH", "YES" if "brt_push" in acts else "NO"), ("OFF", off),
                 ("NGT/DAY", "YES" if {"mode_ngt", "mode_day"} & acts else "NO"), ("PROFILE SW", prof)]
-        p.text(s, "MAPPING SAVED", (S / 2, S * 0.26), size=26)
+        if self.saved:
+            p.text(s, "MAPPING SAVED", (S / 2, S * 0.26), size=26)
+        else:
+            p.text(s, "MAPPING NOT SAVED", (S / 2, S * 0.24), size=26, color="warn")
+            p.text(s, "IT WORKS UNTIL THE APP CLOSES. REDO TO TRY AGAIN", (S / 2, S * 0.295), size=16, color="warn")
         y = S * 0.36
         for k, v in rows:
             p.text(s, k, (S * 0.25, y), size=20, anchor="midleft", color="dim")

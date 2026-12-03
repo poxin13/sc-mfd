@@ -13,6 +13,7 @@ a = Analysis(
         (str(ROOT / "scmfd" / "web"), "scmfd/web"),
         (str(ROOT / "scmfd" / "presets.json"), "scmfd"),
         (str(ROOT / "scmfd" / "example_panel.json"), "scmfd"),
+        (str(ROOT / "scmfd" / "ships.json"), "scmfd"),
         (str(ROOT / "LICENSE"), "."),
         (str(ROOT / "THIRD-PARTY-NOTICES.md"), "."),
     ],

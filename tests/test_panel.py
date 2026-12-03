@@ -41,7 +41,7 @@ for bad in (None, [], "x", 3, {}, {"format": 2}, {"format": True}, {"format": "1
         raise AssertionError(bad)
     except P.PanelError:
         pass
-for key in ("18", "i16", "0", "21", "i0", "i17", "x", "", "01", " 1", "I1", "1.0", "-1"):
+for key in ("18", "0", "21", "i0", "i17", "x", "", "01", " 1", "I1", "1.0", "-1"):
     refused(lambda d, key=key: d["buttons"].update({key: {"label": "X", "keys": ""}}))
 for change in (button(label=5), button(label="A" * 13), button(label="A\nB\nC\nD"), button(label="A\x07B"), button(name="N" * 31),
                button(name="A\nB"), button(keys=7), button(keys="nokey"), button(keys="n+n"), button(keys="a+b+c+d+e+f+g"),
@@ -62,6 +62,14 @@ for what in ("buttons", "groups", "colors", "style", "widgets"):
     refused(lambda d: d.update({what: 5}))
 assert P.clean(dict(BASE, buttons={"11": {"label": " a  b \r\n c ", "keys": " RALT + L "}}))["buttons"]["11"] == {
     "label": "A B\nC", "keys": "ralt+l"}
+# Some letters are longer in capitals (the German sharp s becomes SS), and it's the capitals that are shown and saved
+sharp = dict(BASE, name="straße", buttons={"11": {"label": "außen", "name": "weiß", "hold": "groß", "keys": "n"}})
+assert P.clean(sharp)["name"] == "STRASSE" and P.clean(sharp)["buttons"]["11"] == {
+    "label": "AUSSEN", "name": "WEISS", "hold": "GROSS", "keys": "n"}
+assert P.clean(P.clean(sharp)) == P.clean(sharp), "anything that's accepted can always be read back"
+assert "12 letters" in refused(lambda d: d.update(name="Große Straße"), "name"), "12 letters as typed, but 14 in capitals"
+for change in (button(label="Außenlichter"), button(name="ß" * 16), button(hold="ß" * 16)):
+    assert "letters" in refused(change, "button 11")
 print("what's allowed: anything else is refused, and the message says which button")
 
 # ---- buttons that open a panel
@@ -102,23 +110,25 @@ print("buttons that open a panel: checked, and you're told about buttons Star Ci
 
 # ---- groups
 for groups in ([["1"]], [["1", "1"]], [["1", "11"]], [["1", "6"]], [["5", "20"]], [["10", "11"]], [["1", "18"]], [["1", "i16"]],
-               [["17", "19"]], [["16", "20"]], [["19", "20"]], [["i13", "19"]], ["12"], [[1, 2]], [["1", "2"], ["2", "3"]],
+               [["17", "19"]], [["16", "20"]], [["i13", "19"]], ["12"], [[1, 2]], [["1", "2"], ["2", "3"]],
                [["1", "3"], ["i1", "2"]], [["6", "8"], ["i6", "9"]], [["1", "2"]] * 2, [["i1", "01"]], [["1", "2"]] * 11):
     refused(lambda d: d.update(groups=groups), "groups")
 assert P.clean(dict(BASE, groups=[["2", "1"], ["i2", "3"], ["12", "i9"]]))["groups"] == [["1", "2"], ["i2", "3"], ["i9", "12"]]
+assert P.clean(dict(BASE, groups=[["19", "20"]], buttons={"i16": {"label": "X", "keys": "x"}}))["buttons"]["i16"]["label"] == "X", \
+    "every black button is yours, and only MENU can't be in a group (MISL CLR takes MENU's place during a missile warning)"
 assert P.clean(dict(BASE, groups=[["7", "6"], ["10", "i7"], ["16", "i13"]]))["groups"] == [["6", "7"], ["i7", "10"], ["16", "i13"]]
 assert P.clean(dict(BASE, groups=[["6", "10"], ["11", "15"], ["1", "5"], ["16", "17"]]))["groups"] == \
     [["6", "10"], ["11", "15"], ["1", "5"], ["16", "17"]], "a whole row or side"
-for menu in ([["17", "19"]], [["i14", "i15"]], [["19", "20"]], [["i15", "17"]]):      # across MENU or MISL CLR
+for menu in ([["17", "19"]], [["i14", "i15"]], [["i15", "17"]], [["17", "20"]]):      # across MENU
     try:
         P.clean(dict(BASE, groups=menu))
         raise AssertionError(menu)
     except P.PanelError as e:
-        assert "MENU or MISL CLR" in str(e), (menu, e)
-print("groups: on any side, one side each, no overlaps, never MENU or MISL CLR, always in order along the side")
+        assert str(e) == "A group can't include MENU", (menu, e)
+print("groups: on any side, one side each, no overlaps, never MENU, always in order along the side")
 
 # ---- presets
-assert len({p["id"] for p in P.PRESETS}) == len(P.PRESETS) == 26
+assert len({p["id"] for p in P.PRESETS}) == len(P.PRESETS) == 27
 for preset in P.PRESETS:
     b = preset["button"]
     assert "keys" not in b and not any(b.get("choices", [])), "presets never come with keys"
@@ -134,11 +144,11 @@ assert ["13", "i11"] in P.STARTER_GROUPS and not any({"i12", "15"} & set(g) for 
 example = P.example()
 assert {k: b.get("preset") for k, b in example["buttons"].items()} == P.STARTER and example["groups"] == P.STARTER_GROUPS, \
     "the usual layout is the example's, button for button"
-assert sum(1 for b in example["buttons"].values() if any(P.combos(b))) == 23 and not P.check(example), "the example has keys"
+assert sum(1 for b in example["buttons"].values() if any(P.combos(b))) == 24 and not P.check(example), "the example has keys"
 assert example["name"] == "SHIP" and P.clean(example) == example
-assert len(start["buttons"]) == 24 and start["groups"] == P.STARTER_GROUPS
+assert len(start["buttons"]) == 25 and start["groups"] == P.STARTER_GROUPS
 assert not any(c for b in start["buttons"].values() for c in P.combos(b)), "a new panel has no keys"
-assert all("needs" in n["text"] for n in P.check(start)) and len(P.check(start)) == 23
+assert all("needs" in n["text"] for n in P.check(start)) and len(P.check(start)) == 24
 assert not config.DEFAULTS["sc_keys"]["buttons"] and not config.DEFAULTS["ship_page"]["groups"], "nobody gets anyone else's keys"
 print("presets: 26, none has keys, EJECT always needs two presses, and new panels have no keys")
 

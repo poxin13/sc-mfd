@@ -28,6 +28,7 @@ class Now(NamedTuple):
     where: str            # "seat" (in a ship), "foot" (on foot or EVA), or "other" (anything else the game says)
     ship: str | None
     role: str | None      # PILOT, GUNNER or CREW while seated, else None
+    alias: str | None = None     # the ship's name in the game's own words, if the ship list has a better one to show
 
 
 def read(tel):
@@ -36,7 +37,7 @@ def read(tel):
         return None
     role = tel.crew_role if tel.crew_role in (*ROLES, "CREW") else None
     if tel.locomotion == "SEATED" and tel.ship:
-        return Now("seat", tel.ship, role)
+        return Now("seat", tel.ship, role, getattr(tel, "ship_alias", None))
     if tel.locomotion in ("ON_FOOT", "EVA"):
         return Now("foot", None, None)
     return Now("other", None, None)
@@ -144,6 +145,6 @@ def fits(key, now):
     if kind == "seat":
         return 0 if not rest else 1 if now.role == rest else None
     names, _, role = rest.partition(":")
-    if not ship_matches(names, now.ship):
+    if not ship_matches(names, now.ship) and not ship_matches(names, now.alias):       # (a rule can use either name)
         return None
     return 2 if not role else 3 if now.role == role else None

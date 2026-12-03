@@ -31,7 +31,7 @@ sys.path.insert(0, str(APP))
 import pygame  # noqa: E402
 
 import scmfd.app as A  # noqa: E402
-from scmfd import config, gamelog, hangar, keys, lights as L, mirror as M, panel as P, power as W, screen as S, winmon  # noqa: E402
+from scmfd import config, gamelog, hangar, keys, lights as L, mirror as M, panel as P, power as W, release, screen as S, winmon  # noqa: E402
 from scmfd.mirror import Mirror  # noqa: E402
 
 folder = pathlib.Path(tempfile.mkdtemp(prefix="scmfd start ")) / "my-setup"
@@ -87,6 +87,10 @@ def offline(url):
 
 
 hangar._fetch = offline
+release.fetch = offline            # (checking for a newer version of the app)
+from scmfd import ships as ship_list  # noqa: E402
+
+ship_list.fetch = lambda url=None: offline(url)          # (the ship list looks for a newer one when the app starts)
 # everything is saved in the temporary folder
 A.DATA, A.PID_PATH = folder, folder / "scmfd.pid"
 config.CONFIG_PATH, config.STATE_PATH = folder / "config.json", folder / "state.json"
@@ -254,7 +258,9 @@ power = [v for c, v in results["commands"] if c == S.POWER]
 if CASE == "show on mfd":
     assert results["showed"] and results["swapped"] and power[0] == S.OFF and S.ON in power
 else:
-    assert power and set(power) == {S.ON if expect_on else S.OFF}, (power, "always sent, even if it says so already")
+    # (if Star Citizen really is running and still loading, the MFD starts off and turns on when its menu is up)
+    allowed = {S.ON, S.OFF} if results["ready"] else {S.ON if expect_on else S.OFF}
+    assert power and power[-1] == (S.ON if expect_on else S.OFF) and set(power) <= allowed, (power, "always sent, even if it says so already")
     # your usual level, or its lowest step while the game isn't the window in front (one of the effects)
     level = L.percent_to_level(min(app.lights, A.LIGHT_STEP) if results["dimmed"] == 1 else app.lights)
     assert results["dimmed"] in (0, 1) and results["writes"][-1] == L.report(level if expect_on else 0), results["dimmed"]

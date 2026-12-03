@@ -26,7 +26,7 @@ MAX_DOWN_S = 10.0      # let go of a button if the browser never says it was rel
 SYSTEMS = ("PWR", "THR", "WPN", "SHLD", "COOL", "RADR", "LIFE", "GRAV", "EMIT")
 POWER_OF = {"weapons": ("WPN",), "engines": ("THR",), "shields": ("SHLD", "EMIT")}
 NORMAL_LIGHTS = {name: "NOMINAL" for name in ("PWR", "WPN", "THR", "SHLD", "COOL", "RADR")}
-SWITCHES = ("lights", "light_amp", "doors_locked", "staggered_fire", "landed")
+SWITCHES = ("lights", "light_amp", "doors_locked", "doors_open", "staggered_fire", "landed")
 
 
 def _never(*args, **kwargs):
@@ -77,8 +77,10 @@ class MadeUpShip(ShipData):
     def reset(self):
         self.ship, self.locomotion, self.on_foot, self.live, self.source = "RSI ZEUS CL", "SEATED", False, True, "TLM"
         self.landed, self.breathable, self.ext_temp, self.nav, self.quantum = False, False, -52.0, False, False
-        self.gear = self.vtol = "RETRACTED"
-        self.lights = self.light_amp = self.doors_locked = self.staggered_fire = False
+        self.gear = self.vtol = self.transform = "RETRACTED"
+        self.eject_seats = self.ship_alias = None          # nothing from the ship list
+        self.lights = self.light_amp = self.staggered_fire = False
+        self.doors_locked, self.doors_open = True, False        # flying: closed and locked
         self.annun = dict(NORMAL_LIGHTS)
         self.ifcs = {"CPLD": True, "ESP": True, "GSAFE": False, "LIMIT": False, "PROX": False}
         self.power = {k: True for k in SYSTEMS}
@@ -92,7 +94,7 @@ class MadeUpShip(ShipData):
 
     def toggle(self, state):
         """What the game would do when this button's key is pressed."""
-        if state in ("gear", "vtol"):
+        if state in ("gear", "vtol", "transform"):
             self.move(state, not self.state_of(state))
         elif state in POWER_OF:
             on = not self.state_of(state)
@@ -264,8 +266,11 @@ class Preview:
 
     def press(self, key, down=True, yours=False):
         """Press or release a button, exactly as the MFD would. Nothing is sent. Only your presses are listed."""
-        if key != "i16" and (key == "18" or pages.ShipPage.button_id(key) is None):
-            return         # MENU would leave the panel
+        if key == "18":
+            if not self.app._misl_button() and key not in self.down:
+                return     # MENU would leave the panel. During a missile warning it's MISL CLR, which works here
+        elif pages.ShipPage.button_id(key) is None:
+            return
         if down:
             if key in self.down:
                 return
@@ -317,6 +322,7 @@ class Preview:
         page.on_leave()                        # clears prompts, menus and held buttons
         page.switched_on, page.note = {}, ("", "fg", -1.0)
         app.popup, app.hit_until, app.misl_ignored, app.misl_preview_until = None, -1.0, False, -1.0
+        app.hit_at, app.hit_test_until, app._hit_lit = -99.0, -1.0, False
         app.signal_lost_until, app._eject_watch = -1.0, None    # an eject never carries into another situation
         app.fx.reset()                                          # ...and nor does any other effect
         app.situation.reset()
@@ -418,14 +424,25 @@ class Preview:
     def _steps_hit(self):
         def light(on):
             self.ship.annun = dict(NORMAL_LIGHTS, **({"HIT": "MAJOR_FLASHING"} if on else {}))
-        return [(2.5, "HIT light on", lambda: light(True)),
-                (app_mod.HIT_HOLD_S, f"HIT light off: the border stays for {app_mod.HIT_HOLD_S:g} seconds", lambda: light(False)),
-                (1.2, "Over", None)]
+        if self.app.alert_styles["hit"] == "blink":
+            return [(2.5, "HIT light on", lambda: light(True)),
+                    (app_mod.HIT_HOLD_S, f"HIT light off: the border stays for {app_mod.HIT_HOLD_S:g} seconds", lambda: light(False)),
+                    (1.2, "Over", None)]
+        return [(3.0, "HIT light on: it flashes again for as long as the light stays on", lambda: light(True)),
+                (1.5, "HIT light off", lambda: light(False))]
+
+    def use_alerts(self, styles):
+        """Show HIT and missile alerts in these styles from now on (the Settings tab's choices, as you make them).
+        Anything that isn't a style is left as it was."""
+        if isinstance(styles, dict):
+            for kind, known in app_mod.alerts.STYLES.items():
+                if isinstance(styles.get(kind), str) and styles[kind] in known:
+                    self.app.alert_styles[kind] = styles[kind]
 
     def _steps_missile(self):
         def change():
             self.ship.annun = dict(NORMAL_LIGHTS, MISL="MAJOR_FLASHING")
-        return self._still("Try MISL CLR, the black button between 19 and 20", change)
+        return self._still("Try MISL CLR: it's on MENU's button until the warning is cleared", change)
 
     def _steps_warnings(self):
         def change():
@@ -542,8 +559,8 @@ class Preview:
         if b.get("confirm") == "off":
             return [(1.0, "Ready", None), (1.0, "One press: it waits for another", lambda: self.tap(key)),
                     (2.4, "The second press sends its keys", lambda: self.tap(key))]
-        if state in ("gear", "vtol"):
-            down, up = ("down", "up") if state == "gear" else ("on", "off")
+        if state in ("gear", "vtol", "transform"):
+            down, up = ("down", "up") if state == "gear" else ("on", "off") if state == "vtol" else ("deployed", "retracted")
             return [(1.2, up.capitalize(), None), (MOVE_S, "Pressed: it blinks while it moves", lambda: self.tap(key)),
                     (1.8, f"{down.capitalize()}, so it's lit", None),
                     (MOVE_S, "Pressed again: it blinks while it moves", lambda: self.tap(key))]
@@ -554,7 +571,8 @@ class Preview:
             return [(1.4, "On, so it's lit", None), (2.0, "Pressed: off", lambda: self.tap(key)),
                     (2.0, "Pressed: on again", lambda: self.tap(key))]
         if state:
-            return [(1.2, "Off", None), (2.0, "Pressed: on, so it's lit", lambda: self.tap(key)),
+            return [(1.2, "Off", lambda: setattr(ship, state, False) if state in SWITCHES else None),
+                    (2.0, "Pressed: on, so it's lit", lambda: self.tap(key)),
                     (1.6, "Pressed: off again", lambda: self.tap(key))]
         return [(0.8, "Ready", None), (2.2, "Pressed: its keys are sent", lambda: self.tap(key))]
 

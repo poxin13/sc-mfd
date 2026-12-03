@@ -30,6 +30,7 @@ def no_hardware(*args, **kwargs):
 
 
 A.Screen = A.Lights = A.Tray = A.GameWatch = A.find_screen = no_hardware
+A.App._start_program = staticmethod(no_hardware)      # (MENU's EDITOR button would start the editor)
 logging.getLogger("scmfd").setLevel(logging.ERROR + 1)
 states = []
 A.save_config = pages.save_config = lambda cfg: None
@@ -322,9 +323,9 @@ button("profile_1")
 app.misl_preview_until = app.t + 5
 step()
 button("profile_2")
-button("inner16")
-assert app.misl_ignored, "and so does MISL CLR"
-button("inner16", False)
+button("osb18")
+assert app.misl_ignored and app.page is app.pages["SHIP"], "and so does MISL CLR, which is on MENU's button during a warning"
+button("osb18", False)
 app.misl_preview_until = -1.0
 settle()
 app.keys.calls.clear()
@@ -424,7 +425,7 @@ press("osb18")
 labels = app.page.labels()
 assert {n: labels[n] for n in range(1, 6)} == {1: ("SHIP", True), 2: ("PANEL 2", False), 3: ("PANEL 3", False), 4: ("MINING", False),
                                                5: ("COMBAT\nMODE", False)}
-assert [n for n in labels if n > 5] == [19, 20, 11, 12, 13, 15, 18] and 10 not in labels and 16 not in labels
+assert [n for n in labels if n > 5] == [11, 12, 13, 14, 15, 18] and 10 not in labels and 16 not in labels
 text = words()
 assert "PRESS TO OPEN\nHOLD TO PUT ON 1" in text and [t for t in text if t in "123"] == ["1", "2", "3"] and "PROFILE" not in text
 button("osb4")
@@ -494,12 +495,12 @@ assert panel_now() == "panel-3" and store.switch(store.ids())["3"] == ["panel-3"
 button("osb4", False)
 button("profile_1")
 settle()
-for act, page in (("osb19", "HSI"), ("osb20", "SYS"), ("osb11", "TEST"), ("osb12", "CAL")):
+for act, page in (("osb11", "TEST"), ("osb12", "CAL")):
     app.goto("MENU")
     press(act)
     assert app.page.name == page, act
 app.goto("MENU")
-for n in (6, 7, 8, 9, 10, 14, 16, 17):
+for n in (6, 7, 8, 9, 10, 16, 17, 19, 20):       # (14 is EDITOR: see test_menu.py)
     press(f"osb{n}", 1.0)
     assert app.page.name == "MENU", n
 app.press_osb(4)                                      # a mouse click in the test window never counts as held
@@ -767,7 +768,8 @@ plain = A.App(types.SimpleNamespace(snapshot="x", window=False, map=False, list=
 plain.start()
 assert plain.book is None and plain.panel_guard < 0
 plain.goto("MENU")
-assert {n: v[0] for n, v in plain.page.labels().items() if n not in (15, 18)} == pages.MenuPage.ITEMS
+assert {n: pages.norm_label(v)[0] for n, v in plain.page.labels().items() if n not in (15, 18)} == pages.MenuPage.ITEMS \
+    == {3: "SHIP", 11: "TEST", 12: "CAL", 13: "MAP", 14: "EDITOR"}
 plain.do_action("sym_up", True)
 assert plain.popup[1] == "SYM UP"
 print("ALL OK")

@@ -172,14 +172,15 @@ def listed():
 for key, b in panel["buttons"].items():
     pv.show("flying")
     play(0.2)
+    before = pv.ship.__dict__.get(b.get("state"))        # (the made-up ship starts with its doors closed and locked)
     tap(key)
     want = [] if b.get("in_game") or b.get("confirm") or "choices" in b else [("sends", P.pretty(b["keys"]))]
     assert listed() == want, (key, b["label"])
     if b.get("confirm"):
         tap(key)
         assert listed() == [("sends", P.pretty(b["keys"]))], (key, "the second press")
-    if b.get("state") in pv.ship.__dict__ and b["state"] not in ("gear", "vtol"):
-        assert getattr(pv.ship, b["state"]) is True, (key, "the ship reacts")
+    if b.get("state") in pv.ship.__dict__ and b["state"] not in ("gear", "vtol", "transform"):
+        assert getattr(pv.ship, b["state"]) is (not before), (key, "the ship reacts")
 pv.show("flying")
 tap("i1")
 tap("i1")
@@ -213,15 +214,15 @@ for key in panel["buttons"]:
     tap(key)
     tap(key)
 assert not pv.sent, "nothing is sent while the game isn't active"
-for key in ("18", "0", "21", "i17", "x", "", "i16"):
+for key in ("18", "0", "21", "i17", "x", ""):
     tap(key)
     assert app.page is pv.page, "pressing MENU never leaves the panel"
 assert not pv.show("nonsense") and not pv.show_button("8")
 pv.show("missile")
 play(0.5)
 assert app.misl_alert
-tap("i16")
-assert not app.misl_alert, "MISL CLR works"
+tap("18")
+assert not app.misl_alert and app.page is pv.page, "MISL CLR works: it's on MENU's button, and doesn't leave the panel"
 print("trying buttons: lists exactly what would be sent, only for your own presses")
 
 # ---- EJECT: SIGNAL LOST every time round, for as long as on the MFD, and never carried into another situation

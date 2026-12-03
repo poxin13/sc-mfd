@@ -107,12 +107,16 @@ def load(exe_path=None):
             return _decode(cache), "cache"
         try:
             blobs = extract(exe_path)
-            CACHE_PATH.write_text(json.dumps({**key, "files": {n: base64.b64encode(b).decode() for n, b in blobs.items()}},
-                                             indent=1), encoding="utf-8")
-            log.info("read telemetry schema from %s", exe_path)
-            return blobs, "game"
         except Exception as e:
             log.warning("could not read the schema from the game (%s); using a stored copy", e)
+        else:
+            log.info("read telemetry schema from %s", exe_path)
+            try:
+                CACHE_PATH.write_text(json.dumps({**key, "files": {n: base64.b64encode(b).decode() for n, b in blobs.items()}},
+                                                 indent=1), encoding="utf-8")
+            except OSError as e:         # it's been read, so it's used: it just isn't kept for next time
+                log.warning("couldn't keep a copy of the telemetry schema: %s", e)
+            return blobs, "game"
     if "files" in cache:
         return _decode(cache), "cache"
     raise ValueError("telemetry needs Star Citizen's own files, and they couldn't be read")

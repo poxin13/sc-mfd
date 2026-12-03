@@ -40,7 +40,8 @@ def test_panel():
 
 
 CFG = config._merge(config.DEFAULTS, {"gamelog": {"enabled": False}, "telemetry": {"enabled": False},
-                                      "hangar": {"enabled": False}, "controls": {"mapped": True, "buttons": BUTTONS}})
+                                      "hangar": {"enabled": False}, "controls": {"mapped": True, "buttons": BUTTONS},
+                                      "alerts": {"hit": "blink", "missile": "fade"}})       # (test_alerts.py has the other styles)
 P.apply(test_panel(), CFG)
 KEYS = types.SimpleNamespace(send=lambda k: None, hold=lambda *a, **k: None, release=lambda: None, close=lambda **k: None)
 
@@ -155,7 +156,7 @@ for flash in (100, 75, 50, 25):
     assert follows_border(frames, bright) and len({lv for _, lv, _ in frames}) > 10, "a smooth fade"
     per_second = sum(1 for t, _ in lights.changes if frames[0][0] <= t <= frames[-1][0]) / 3.0
     assert per_second <= app_mod.FADE_STEPS_HZ + 1, ("not every frame", per_second)
-    app.press_inner(16)                          # MISL CLR
+    app.press_osb(18)                            # MISL CLR, on MENU's button
     frames = run(0.2)
     assert all(lv == usual for _, lv, _ in frames) and not app.misl_alert, "MISL CLR stops it straight away"
     tel.annun = {}
@@ -225,7 +226,7 @@ for flash in (0, 50):
         assert follows_border(frames, bright) and len({lv for _, lv, _ in frames}) > 10, "and the lights fade with it"
     else:
         assert {lv for _, lv, _ in frames} == {usual}
-    app.press_inner(16)                           # MISL CLR
+    app.press_osb(18)                             # MISL CLR, on MENU's button
     frames = run(0.5)
     assert not app.misl_alert and all(c is None for _, _, c in frames) and frames[-1][1] == usual, "MISL CLR stops it"
     tel.annun = {"MISL": "MAJOR_FLASHING"}        # a real missile lock straight afterwards

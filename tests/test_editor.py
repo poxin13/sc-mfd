@@ -114,7 +114,10 @@ def checks(editor, folder):
         assert r.getheader("X-Frame-Options") == "DENY" and r.getheader("Cache-Control") == "no-store"
         assert r.getheader("X-Content-Type-Options") == "nosniff" and r.getheader("Referrer-Policy") == "no-referrer"
         assert ask("GET", path, add=False, headers={"Host": "evil.example"})[0] == 403
-        assert b"http://" not in data.replace(b"http://www.w3.org/2000/svg", b"") and b"https://" not in data, "works offline"
+        # nothing is ever loaded from anywhere else. The one address in it is a link you click: where a newer version is
+        link = b'const RELEASES_PAGE = "https://github.com/poxin13/sc-mfd/releases/latest";'
+        assert data.count(link) == (1 if name == "editor.js" else 0)
+        assert b"http://" not in data.replace(b"http://www.w3.org/2000/svg", b"") and b"https://" not in data.replace(link, b""), "works offline"
     for headers, raw, want in (
             ({"Content-Type": "text/plain"}, b"{}", 415), ({}, b"{}", 415),
             ({"Content-Type": "application/x-www-form-urlencoded"}, b"a=1", 415),
@@ -223,9 +226,13 @@ def checks(editor, folder):
     state = post("/api/undo")[1]
     assert state["panel"]["widgets"] == E.layout.default(), "a whole drag is one undo"
     for value, kept in ((0.7, 0.7), (None, None), (1, 1), (0.1, 1), ("x", 1), (True, 1), ([], 1), (1e999, 1)):
-        assert post("/api/settings", {"joystick": value})[1]["settings"] == {"joystick": kept}, value
-        assert json.loads((folder / "editor-settings.json").read_text()) == {"joystick": kept}
-    assert get("/api/state")[1]["settings"] == {"joystick": 1}
+        assert post("/api/settings", {"joystick": value})[1]["settings"] == {"joystick": kept, "keys_checked": False}, value
+        assert json.loads((folder / "editor-settings.json").read_text()) == {"joystick": kept, "keys_checked": False}
+    # "I've checked my keys", for the setup list: on or off, and choosing it leaves the shade alone
+    for value, kept in ((True, True), ("yes", True), (None, True), (1, True), (False, False), (True, True), (False, False)):
+        assert post("/api/settings", {"keys_checked": value})[1]["settings"] == {"joystick": 1, "keys_checked": kept}, value
+        assert json.loads((folder / "editor-settings.json").read_text()) == {"joystick": 1, "keys_checked": kept}
+    assert get("/api/state")[1]["settings"] == {"joystick": 1, "keys_checked": False}
     print("widgets: what doesn't fit is refused, a whole drag is one undo, and the joystick shade is kept")
 
     # ---- your own color sets
@@ -391,10 +398,12 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # closing keeps unsaved changes, and opening it again brings them back
     session = E.Session(P.Store(folder), *E.read_settings(folder))
-    assert session.settings == {"joystick": 1}
-    for junk in ("{", "[]", '{"joystick": "x"}', '{"joystick": 99}'):
+    assert session.settings == {"joystick": 1, "keys_checked": False}
+    for junk in ("{", "[]", '{"joystick": "x"}', '{"joystick": 99}', '{"keys_checked": "yes"}', '{"keys_checked": 1}'):
         (folder / "editor-settings.json").write_text(junk)
-        assert E.Session(P.Store(folder), *E.read_settings(folder)).settings == {"joystick": None}, junk
+        assert E.Session(P.Store(folder), *E.read_settings(folder)).settings == {"joystick": None, "keys_checked": False}, junk
+    (folder / "editor-settings.json").write_text('{"joystick": 0.5, "keys_checked": true}')
+    assert E.Session(P.Store(folder), *E.read_settings(folder)).settings == {"joystick": 0.5, "keys_checked": True}
     session = E.Session(P.Store(folder), *E.read_settings(folder))
     assert session.draft == results["last"] and session.draft != session.saved
     state = session.everything()

@@ -8,6 +8,7 @@ message layout comes from the game exe itself (scschema), so it follows patches.
 Each response carries one or more "frames" (vehicle, weapons, actor, events, ...).
 The latest of each kind is kept; events are appended to a short list."""
 import logging
+import os
 import threading
 import time
 from collections import deque
@@ -20,6 +21,7 @@ FRAMES = ("vehicle", "weapons", "actor", "force_feedback", "turret")
 STALE_S = 5.0          # no frame for this long = not live
 STALL_S = 15.0         # no frame for this long = drop the stream and reconnect
 RETRY_S = 3.0
+SCHEMA_RETRY_S = 300.0  # after the game's message format couldn't be read: how long before its file is searched again
 
 
 class GameTelemetry:
@@ -36,6 +38,7 @@ class GameTelemetry:
         self._classes = None
         self._exe = None
         self._channel = None
+        self._schema_failed = None   # ((the game's exe, its size, its date), when) its format couldn't be read
 
     # ---- public ---------------------------------------------------------------
     def start(self):
@@ -72,9 +75,9 @@ class GameTelemetry:
         if exe is None:
             self.status = "WAITING FOR GAME"
             return
-        if self._classes is None or exe != self._exe:
-            blobs, self.schema_from = scschema.load(exe)
-            self._classes, self._exe = scschema.build(blobs), exe
+        if (self._classes is None or exe != self._exe) and not self._read_schema(exe):
+            self.status = "CAN'T READ GAME FILES"
+            return
         resp_cls, req_cls, methods = self._classes
         channel = grpc.insecure_channel(self.address, options=[("grpc.enable_http_proxy", 0)])
         self._channel = channel
@@ -106,6 +109,29 @@ class GameTelemetry:
                 log.info("telemetry stream closed")
             channel.close()
             self._channel = None
+
+    def _read_schema(self, exe):
+        """Get the message format from this game's files. False if it can't be read. Searching the game's file is slow,
+        so after a failure it's only tried again once the file has changed (the game was updated), or now and then."""
+        try:
+            st = os.stat(exe)
+            stamp = (exe, st.st_size, st.st_mtime_ns)
+        except OSError:
+            stamp = (exe, None, None)
+        failed = self._schema_failed
+        if failed is not None and failed[0] == stamp and time.monotonic() - failed[1] < SCHEMA_RETRY_S:
+            return False
+        try:
+            blobs, self.schema_from = scschema.load(exe)
+            self._classes, self._exe = scschema.build(blobs), exe
+            self._schema_failed = None
+            return True
+        except Exception as e:
+            self._classes, self._schema_failed = None, (stamp, time.monotonic())
+            log.error("telemetry: the game's message format couldn't be read from %s (%s: %s), so there's no ship data. "
+                      "It's tried again when the game is updated, and every %d minutes", exe, type(e).__name__, e,
+                      SCHEMA_RETRY_S // 60)
+            return False
 
     def _watch(self, call):
         """Cancel a stream that goes quiet. A connection made while the game is still

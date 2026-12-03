@@ -2,11 +2,14 @@
 import copy
 import json
 import logging
+import math
 import os
 import sys
+import time
 from pathlib import Path
 
 log = logging.getLogger("scmfd.config")
+RETRY_S = (0.02, 0.04, 0.08, 0.15, 0.3, 0.6, 1.2)      # waits between tries when another program has a file open
 
 FROZEN = bool(getattr(sys, "frozen", False))      # the built program, SC-MFD.exe, rather than Python
 # The app's folder: the project's, or the one SC-MFD.exe is in
@@ -95,8 +98,13 @@ DEFAULTS = {
     },
     "alert_lights": {
         # flash the button lights during a HIT or missile alert, at this brightness (percent): 0 = off,
-        # or 25, 50, 75 or 100. HIT blinks with the screen's border, and a missile fades with it.
+        # or 25, 50, 75 or 100. HIT flashes as the screen's border does, and a missile fades in and out.
         "flash": 50,
+    },
+    "alerts": {
+        # how the HIT and missile alerts look around the edge of the screen: one of the styles in alerts.py.
+        # hit: strike, blink, double or corners. missile: spin, fade, crawl or closing. A missile warning always wins.
+        "hit": "strike", "missile": "spin",
     },
     "eject": {
         # after EJECT is sent, the screen shows SIGNAL LOST for a moment, as if the ship's feed had cut out
@@ -113,6 +121,17 @@ DEFAULTS = {
         # the picture collapses like an old CRT when the ship's power goes off, and warms up when it comes on.
         # death: static when you die, then dim until you respawn.
         "dim": True, "link": True, "ship_power": True, "death": True,
+    },
+    "ships": {
+        # Each ship's usual name and ejection seats, from the Star Citizen Wiki (see ships.py). They're hints, and
+        # everything works without them. enabled: use the list. update: look for a newer list when the app starts, and
+        # once a day (one small file, from this project's own files on GitHub).
+        "enabled": True, "update": True,
+    },
+    "updates": {
+        # check: look for a newer version of the app when it starts, and once a day (see release.py). It only says
+        # that there is one, in MENU, the tray menu and the Settings tab. Nothing is downloaded or installed.
+        "check": True,
     },
     "sounds": {
         # a short sound when you press a button around the screen: "off", or one of the styles in sounds.py
@@ -153,7 +172,7 @@ DEFAULTS = {
         "axes": {},
     },
     # SHIP page: buttons that send key presses to Star Citizen. "4" is a green button, "i4" a black one
-    # in a gap. 18 is always MENU, and i16 is kept for MISL CLR. Buttons are dimmed (but still
+    # in a gap. 18 is always MENU (and MISL CLR during a missile warning). Buttons are dimmed (but still
     # work) on foot and in EVA, unless they have "on_foot": true.
     # keys: "ralt+l", "period", "k", "f1", "lshift+np5" ... (see scmfd/keys.py for names)
     "sc_keys": {
@@ -202,6 +221,33 @@ DEFAULTS = {
 }
 
 
+def _number(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _fits(default, value):
+    """Is this the kind of thing this setting holds? Only the kind is checked: the app keeps each value within its own
+    limits where it's used."""
+    if default is None:
+        return True
+    if isinstance(default, dict):
+        return isinstance(value, dict)
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if _number(default):
+        return _number(value)
+    if isinstance(default, str):
+        return isinstance(value, (str, int)) and not isinstance(value, bool)       # (a monitor can be a number)
+    if isinstance(default, list):
+        if value is None:
+            return True                  # such as "viewport": null
+        if not isinstance(value, list):
+            return False
+        if default and all(_number(d) for d in default):       # a position, a range or a color
+            return len(value) == len(default) and all(_number(v) for v in value)
+    return True
+
+
 def _merge(base, over):
     out = copy.deepcopy(base)
     for k, v in over.items():
@@ -212,16 +258,68 @@ def _merge(base, over):
     return out
 
 
-def load_config(write_back=True):
-    user = {}
-    if CONFIG_PATH.exists():
+def _usable(user, base, where=""):
+    """What's in a settings file, without anything that holds the wrong kind of thing (text where a number goes, say):
+    the default is used for that, and the log says which. Settings the app doesn't know are kept."""
+    out = {}
+    for k, v in user.items():
+        name = f"{where}{k}"
+        if (k in base and not _fits(base[k], v)) or (k in REPLACE_KEYS and not isinstance(v, dict)):
+            log.warning("config.json: %s isn't the kind of setting it should be, so its default is used", name)
+        elif isinstance(v, dict) and isinstance(base.get(k), dict) and k not in REPLACE_KEYS:
+            out[k] = _usable(v, base[k], f"{name}.")
+        else:
+            out[k] = v
+    return out
+
+
+def with_defaults(user):
+    """Every setting: what a settings file has, and the default for anything it doesn't have or that can't be used."""
+    cfg = _merge(DEFAULTS, _usable(user, DEFAULTS) if isinstance(user, dict) else {})
+    controls = cfg["controls"]         # each button has an action's name, and each axis has its own settings
+    controls["buttons"] = {k: v for k, v in controls["buttons"].items() if isinstance(v, str)}
+    controls["axes"] = {k: v for k, v in controls["axes"].items() if isinstance(v, dict)}
+    return cfg
+
+
+def _retry(work):
+    """Do something with a file. If another program is using it for a moment, try again."""
+    for wait in RETRY_S:
         try:
-            user = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
-            bad = CONFIG_PATH.with_name("config.broken.json")
-            CONFIG_PATH.replace(bad)
-            log.error("config.json unreadable (%s); moved to %s and using defaults", e, bad.name)
-    cfg = _merge(DEFAULTS, user)
+            return work()
+        except PermissionError:
+            time.sleep(wait)
+    return work()
+
+
+def _read_user():
+    """What's in config.json, or {} if there isn't one. A damaged file is kept as config.broken.json and the defaults
+    are used. A file that can't even be opened is an error: carrying on would replace your settings with the defaults."""
+    try:
+        raw = _retry(CONFIG_PATH.read_bytes)
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        log.error("config.json couldn't be opened (%s), so nothing was changed. Close whatever is using it, then start again", e)
+        raise
+    try:
+        user = json.loads(raw.decode("utf-8"))
+        if not isinstance(user, dict):
+            raise ValueError("it isn't a set of settings")
+        return user
+    except (ValueError, RecursionError) as e:
+        bad, n = CONFIG_PATH.with_name("config.broken.json"), 1
+        while bad.exists():
+            n += 1
+            bad = CONFIG_PATH.with_name(f"config.broken {n}.json")
+        _retry(lambda: CONFIG_PATH.replace(bad))
+        log.error("config.json unreadable (%s); moved to %s and using defaults", e, bad.name)
+        return {}
+
+
+def load_config(write_back=True):
+    user = _read_user()
+    cfg = with_defaults(user)
     # v0.1 had a single "spread" (pitch between buttons); turn it into end positions
     spread = cfg["osb"].pop("spread", None)
     if spread is not None and "row" not in user.get("osb", {}):
@@ -237,20 +335,35 @@ PANEL_PARTS = (("sc_keys", "buttons"), ("ship_page", "groups"), ("ship_page", "w
 
 
 def save_config(cfg):
+    """Save the settings. False if Windows wouldn't allow it: the app carries on with them as they are, and the log
+    says why they weren't kept."""
     out = copy.deepcopy(cfg)
     for *parents, last in PANEL_PARTS:
         part = out
         for name in parents:
             part = part.get(name, {})
         part.pop(last, None)
-    _write_json(CONFIG_PATH, out)
+    try:
+        _write_json(CONFIG_PATH, out)
+        return True
+    except OSError as e:
+        log.error("config.json couldn't be saved: %s", e)
+        return False
 
 
 def load_state():
+    """What the app remembered last time, or {} if there's nothing usable."""
     try:
-        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError, RecursionError):
         return {}
+
+
+def switch_position(state):
+    """The switch position the app was on last time: 1, 2 or 3."""
+    value = state.get("profile", 1)
+    return int(value) if type(value) in (int, str) and str(value) in ("1", "2", "3") else 1
 
 
 def save_state(state):
@@ -261,7 +374,11 @@ def save_state(state):
 
 
 def _write_json(path, data):
+    """Replace a file all at once, so it's never half written."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        _retry(lambda: tmp.replace(path))
+    finally:
+        tmp.unlink(missing_ok=True)

@@ -60,3 +60,17 @@ def turn_on_telemetry():
         log.warning("telemetry is switched on, but Windows couldn't tell other programs yet: %s", e)
     log.info("switched on Star Citizen's telemetry for this Windows account")
     return True
+
+
+def setup_left(state, keys_checked):
+    """What's still to do on the editor's Setup list, in its order. state: the "mfd", "telemetry" and "gamelog" parts of
+    what the MFD app tells the Settings tab. The editor works out the same list for itself (setupLeft in editor.js),
+    so the two must stay the same."""
+    mfd, left = state["mfd"], []
+    for done, text in ((mfd["controls"], "Connect the MFD's buttons"), (mfd["screen"], "Connect the MFD's screen"),
+                       (mfd["mapped"], "Map the MFD's buttons"), (mfd["calibrated"], "Calibrate the MFD's screen"),
+                       (state["telemetry"]["windows"] is not False, "Switch on the game's telemetry"),
+                       (state["gamelog"]["reading"], "Find Game.log"), (keys_checked, "Check the keys")):
+        if not done:
+            left.append(text)
+    return left

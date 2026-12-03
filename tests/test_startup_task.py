@@ -90,5 +90,19 @@ with tempfile.TemporaryDirectory() as tmp:
     assert startup.turn_off() and not startup.is_on()
     print("a ' in the folder's name")
 
+# ---- PowerShell itself reads back exactly the folder that was meant. It takes four other marks for a ' too: the
+# typographic ones that Word and phones type. (This only asks PowerShell to repeat some text.)
+import subprocess  # noqa: E402
+
+names = ["C:\\Users\\O'Brien\\SC MFD", "C:\\Users\\O\u2019Brien\\SC MFD", "\u2018a\u2019 \u201ab\u201b ''c''", "$env:TEMP `n \"x\" ; calc",
+         "plain"]
+for name in names:
+    script = f"$x = {startup._quoted(name)}; ($x.ToCharArray() | ForEach-Object {{ [int]$_ }}) -join ','"
+    done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; " + script],
+                          capture_output=True, text=True, errors="replace", timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert done.returncode == 0, (name, done.stderr)
+    assert "".join(chr(int(n)) for n in done.stdout.strip().split(",")) == name, (name, done.stdout)
+print("PowerShell reads the folder's name back exactly, whatever kind of ' it has")
+
 assert all(c[0] == "schtasks" for c in ran), ran
 print("ALL OK")

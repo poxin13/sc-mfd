@@ -140,6 +140,7 @@
       "label": "DOORS",
       "keys": "ralt+rshift+semicolon",
       "name": "DOORS",
+      "state": "doors_open",
       "preset": "doors"
     },
     "16": {
@@ -157,7 +158,14 @@
       "preset": "eject"
     },
     "19": {
-      "label": "STAG\nFIRE",
+      "label": "XFRM",
+      "keys": "lalt+k",
+      "name": "SHIP TRANSFORM",
+      "state": "transform",
+      "preset": "transform"
+    },
+    "i16": {
+      "label": "STG",
       "keys": "ralt+rctrl+rshift+comma",
       "name": "STAGGERED FIRE",
       "state": "staggered_fire",

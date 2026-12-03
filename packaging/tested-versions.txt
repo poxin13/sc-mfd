@@ -1,0 +1,14 @@
+# The versions SC-MFD.exe is built and tested with. requirements.txt says the oldest that work, for running from the
+# source code. GitHub uses this file as well (pip's -c), so every build of a version has the same things inside it.
+# To move to newer ones: install them, run python tests/run_all.py, then change the numbers here.
+pygame-ce==2.5.8
+grpcio==1.85.4
+protobuf==7.36.2
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+altgraph==0.17.5
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+packaging==26.4
+setuptools==84.2.1
+typing_extensions==4.16.0

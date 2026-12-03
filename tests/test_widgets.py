@@ -68,7 +68,7 @@ refused(one("top", "cautions", "power"), "enough room")
 refused(one("bottom", "cautions", "power"), "enough room")
 refused(one("top", {"type": "status", "size": "large"}), "too wide")
 refused(one("bottom", "server", "hangar", "server"), "one Server")
-refused(one("bottom", "server", "modes", "boost"), "MISL CLR")
+assert L.clean(one("bottom", "server", "modes", "boost")), "the whole bottom area can be used: MISL CLR is on MENU's button"
 assert L.clean(one("top", {"type": "ship", "run": "calc.exe", "size": "normal"}))["top"] == [{"type": "ship"}], "unknown settings are dropped"
 assert L.clean(one("top", {"type": "status", "show": ["temperature", "armistice", "armistice"]}))["top"][0]["show"] == ["armistice", "temperature"]
 assert "show" not in L.clean(one("top", {"type": "status", "show": list(L.STATUS_PARTS)}))["top"][0]
@@ -115,7 +115,6 @@ for _ in range(6000):
             height, width = L.size_of(item)
             assert top >= last - EPS and bottom <= L.AREAS[area].end + EPS and bottom - top >= height - 1e-6, (area, clean[area])
             assert width <= L.AREAS[area].width + EPS
-            assert area != "bottom" or bottom <= L.MISL_LINE + EPS or width <= L.MISL_WIDTH, clean[area]
             last = bottom
     for name, areas in L.where_fits(clean).items():
         for area in L.KINDS[name].areas:
@@ -129,7 +128,7 @@ for _ in range(6000):
             assert fits == (area in areas), (name, area)
 assert allowed > 300, allowed
 assert L.AREAS["middle"].end == 0.535 and L.AREAS["bottom"].start >= 0.655, "the space for prompts is always free"
-print(f"{tried} random layouts ({allowed} allowed): never overlap, and always leave room for prompts and MISL CLR")
+print(f"{tried} random layouts ({allowed} allowed): never overlap, and always leave room for prompts")
 
 # ================================================================ what's drawn stays inside its box
 pv = Preview(P.starter())

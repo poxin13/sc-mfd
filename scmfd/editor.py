@@ -26,7 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import config, keys, layout, panel as panels, situation as situations, styles
+from . import __version__, config, keys, layout, panel as panels, ships as ship_list, situation as situations, styles
 from .mirror import MAX_COMMANDS, usable as app_may_use
 from .book import Book, panel_popup
 from .panel import PanelError
@@ -41,6 +41,7 @@ WATCHED_S = 3.0          # draw while the page has asked for a picture this rece
 WAIT_S = 10.0            # how long the page waits for a new picture before asking again
 IDLE_STOP_S = 600.0      # close once the page has been gone for this long
 MAX_BODY = 256 * 1024
+MAX_RESTORE = 2 * 1024 * 1024      # a backup is the one thing the page sends that can be bigger
 MAX_UNDO = 200
 MERGE_S = 1.5            # typing in the same box counts as one change, unless you pause for this long
 DRAFT_SAVE_S = 1.0
@@ -124,11 +125,17 @@ class Session:
         self.removed = {}                # deleted panel's file -> where it was on the switch: {position: index}
         self.spread = []                 # what "use on every panel" changed, to undo it: [(panel, its rev), ...]
         self.settings_path = store.folder / "editor-settings.json"
-        self.settings = {"joystick": None}       # below this height (0-1), your joystick hides the screen
+        # joystick: below this height (0-1), your joystick hides the screen. keys_checked: you've said the keys match
+        # your own keybinds, for the setup list
+        self.settings = {"joystick": None, "keys_checked": False}
         try:
             self._use_settings(json.loads(self.settings_path.read_text(encoding="utf-8")))
         except (OSError, ValueError, AttributeError):
             pass
+        # every ship's name, to choose from for the panels that change by themselves: from the ship list on this PC,
+        # unless you've switched it off. The editor never fetches it.
+        known = ship_list.load(store.folder).titles() if (cfg.get("ships") or {}).get("enabled", True) else []
+        self.all_ships = [name for name in known if situations.ship_name(name)]
         self.usual = {"minutes": cfg["hangar"].get("closing_soon_min", 30),
                       "assists": dict(cfg.get("ship_page", {}).get("assist_defaults", {}))}
         self.mode = "edit"             # or "try": what the MFD's buttons do while the preview is on the MFD
@@ -389,6 +396,75 @@ class Session:
         self._refresh()
         return self.changes()
 
+    def set_control(self, data):
+        """Choose what one of the MFD's other controls does (DAY/NGT, SYM, CONT or GAIN), or None for its usual job.
+        Saved straight away. was: what the page thought it did, so a change just made somewhere else is never lost."""
+        control, job, was = (data.get(k) for k in ("control", "job", "was"))
+        if not isinstance(control, str) or control not in panels.CONTROLS:
+            raise PanelError("That isn't one of the MFD's controls", "controls")
+        self._refresh()
+        rules = dict(self.book.controls)
+        if was != rules.get(control):
+            raise Conflict("That was just changed somewhere else, so here's the newest version.")
+        if job is None:
+            rules.pop(control, None)
+        else:
+            rules[control] = panels.clean_control(job, f"control {control}")
+        self.store.save_controls(rules)
+        self._refresh()
+        self.stamp += 1
+        return self.changes()
+
+    # ---- a backup: your whole setup in one file --------------------------------------------
+    def backup(self, app_settings=None):
+        """Your saved panels, the switch, the panels that change by themselves, the other controls, your color sets and
+        the editor's own settings. app_settings: what the MFD app says its settings are, if it's running: the ones the
+        Settings tab can change go in too. Changes you haven't saved yet aren't in it."""
+        out = {"sc_mfd_backup": panels.BACKUP, "made": time.strftime("%Y-%m-%d %H:%M"), "app": __version__,
+               "panels": {pid: doc.saved for pid, doc in self.docs.items()}, "switch": self.book.switch, "auto": self.book.auto,
+               "controls": self.book.controls, "colors": self.sets, "editor": dict(self.settings)}
+        if self.store.original_path.exists():
+            out["original"] = self.first
+        if isinstance(app_settings, dict):
+            out["settings"] = {k: app_settings[k] for k in panels.BACKUP_SETTINGS if k in app_settings}
+        return copy.deepcopy(out)
+
+    def restore(self, data, app_settings=None):
+        """Replace your setup with a backup's. With "check", it only says what's in the backup. All of it is checked
+        before anything changes, and what you have now is kept first, as a backup of its own in older/. A panel the
+        backup doesn't have is deleted the usual way, so it can be put back. The reply's "commands" are the backup's
+        Settings-tab settings, for the MFD app: only it changes those."""
+        plan = panels.clean_backup(data.get("backup"))
+        if data.get("check") is True:
+            return {"restore": {"made": plan["made"], "app": plan["app"], "settings": bool(plan["commands"]),
+                                "panels": [p["name"] for p in plan["panels"].values()]}}
+        self._refresh()
+        store, ids = self.store, list(plan["panels"])
+        now = json.dumps(self.backup(app_settings), indent=1).encode("utf-8")
+        kept = store._keep("backup before restore", lambda new: panels._write_new(new, now))
+        for pid, panel in plan["panels"].items():
+            store.save(panel, pid)
+        store.save_switch(plan["switch"], ids)
+        store.save_auto(plan["auto"], ids)
+        store.save_controls(plan["controls"])
+        self.sets = store.save_sets(plan["colors"])
+        for pid in [p for p in store.ids() if p not in ids]:
+            store.delete(pid)
+        if plan["original"] is not None and not store.original_path.exists():
+            panels._write(store.original_path, plan["original"])
+            self.first = plan["original"]
+        for draft in store.drafts.glob("*.json"):          # unsaved changes belonged to the setup that's been replaced
+            draft.unlink(missing_ok=True)
+        self._use_settings(plan["editor"])
+        panels._write(self.settings_path, self.settings)
+        self.book.refresh()
+        self.docs = {pid: Doc(copy.deepcopy(panel), self._next_rev()) for pid, panel in self.book.panels.items()}
+        self.deleted, self.removed, self.spread = store.deleted(), {}, []
+        self.position, self.book.visiting, self.shown = "1", None, None
+        self._show()
+        log.info("restored a backup with %d panels (what was here before is in older/%s)", len(ids), kept)
+        return dict(self.changes(), commands=plan["commands"], settings=self.settings, restored={"kept": kept, "panels": len(ids)})
+
     def ships(self):
         """The ships you've sat in, newest first, as the MFD app remembers them in state.json."""
         path = self.store.folder / "state.json"
@@ -550,10 +626,13 @@ class Session:
 
     # ---- the editor's own settings --------------------------------------------
     def _use_settings(self, data):
-        value = data.get("joystick")
-        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.3 <= value <= 1):
-            return
-        self.settings["joystick"] = value
+        """Use whichever of the editor's own settings are in data. Anything that isn't right is left as it was."""
+        if "joystick" in data:
+            value = data["joystick"]
+            if value is None or (not isinstance(value, bool) and isinstance(value, (int, float)) and 0.3 <= value <= 1):
+                self.settings["joystick"] = value
+        if isinstance(data.get("keys_checked"), bool):
+            self.settings["keys_checked"] = data["keys_checked"]
 
     def save_settings(self, data):
         self._use_settings(data)
@@ -569,7 +648,7 @@ class Session:
                 "can_undo": bool(doc.undo_list), "can_redo": bool(doc.redo_list), "labels": labels, "sets": self.sets,
                 "library": [{"id": pid, "name": d.draft["name"], "unsaved": d.draft != d.saved} for pid, d in self.docs.items()],
                 "switch": self.book.switch, "position": self.position, "at": self.book.current, "deleted": self.deleted,
-                "auto": self.book.auto, "ships": self.ships(),
+                "auto": self.book.auto, "ships": self.ships(), "controls": self.book.controls,
                 "notes": panels.check(doc.draft, {pid: d.draft for pid, d in self.docs.items()}) + notes,
                 "can_show": [name for name in SITUATIONS if self.preview.can_show(name)],
                 "layout": {"places": self.preview.widget_places(), "room": layout.room(self.draft["widgets"]),
@@ -583,6 +662,7 @@ class Session:
                     states={k: {"title": t, "does": d} for k, (t, d) in panels.STATES.items()},
                     colors={k: {"title": t, "use": u} for k, (t, u) in panels.COLORS.items()},
                     original_colors=self.first["colors"], settings=self.settings,
+                    started_with_example=not self.store.original_path.exists(), all_ships=self.all_ships,
                     widgets={"kinds": {k: v._asdict() for k, v in layout.KINDS.items()},
                              "areas": {k: v._asdict() for k, v in layout.AREAS.items()},
                              "new": {k: layout.new(k) for k in layout.KINDS}, "parts": layout.PARTS,
@@ -590,6 +670,8 @@ class Session:
                              "assists": layout.ASSISTS, "usual": self.usual, "default": layout.default(),
                              "max_minutes": layout.MAX_MINUTES, "note_letters": layout.NOTE_LETTERS},
                     situations={k: t for k, (t, _) in SITUATIONS.items()}, view=self.preview.defaults,
+                    control_info={"controls": {k: {"title": t, "usual": u} for k, (t, u) in panels.CONTROLS.items()},
+                                  "jobs": panels.JOBS},
                     limits={"lines": panels.MAX_LINES, "line": panels.MAX_LINE, "name": panels.MAX_NAME,
                             "choices": panels.MAX_CHOICES, "set_name": panels.MAX_SET_NAME, "panels": panels.MAX_PANELS,
                             "panel_name": panels.MAX_PANEL_NAME, "on_position": panels.MAX_ON_POSITION,
@@ -602,6 +684,7 @@ class Session:
         if isinstance(data.get("button"), str):
             self.preview.show_button(data["button"])
         elif isinstance(data.get("situation"), str):
+            self.preview.use_alerts(data.get("alerts"))       # (the Settings tab: the style you've just chosen)
             self.preview.show(data["situation"])
         return {}
 
@@ -665,7 +748,7 @@ class Editor:
     """Runs the preview in the main thread, and answers the page from others."""
     GET = {"/api/state": "everything", "/api/changes": "changes"}
     POST = {"/api/panel": "change", "/api/undo": "undo", "/api/redo": "redo", "/api/save": "save", "/api/save-all": "save_all",
-            "/api/discard": "discard", "/api/select": "select", "/api/switch": "set_switch", "/api/auto": "set_auto", "/api/library/add": "add_panel",
+            "/api/discard": "discard", "/api/select": "select", "/api/switch": "set_switch", "/api/auto": "set_auto", "/api/controls": "set_control", "/api/library/add": "add_panel",
             "/api/library/delete": "delete_panel", "/api/library/restore": "restore_panel",
             "/api/everywhere": "use_everywhere", "/api/everywhere/undo": "undo_everywhere", "/api/show": "show", "/api/press": "press",
             "/api/let-go": "let_go", "/api/view": "view", "/api/pretty": "pretty", "/api/mode": "set_mode",
@@ -778,6 +861,19 @@ class Editor:
                 self.to_app.append(command)
             self.news.notify_all()             # the MFD app gets it with its next picture, without waiting
         return True
+
+    def hand_over(self, reply):
+        """After a restore: give the backup's settings to the MFD app, if it's running. It checks each one."""
+        if "commands" in reply:
+            commands = [c for c in reply.pop("commands") if app_may_use(c)][:MAX_COMMANDS]
+            with self.news:
+                running = self.mfd() != "closed"
+                if running and commands:
+                    self.to_app = (self.to_app + commands)[-MAX_COMMANDS:]
+                    self.news.notify_all()
+            reply["settings_sent"] = bool(running and commands)
+            reply["settings_in_backup"] = bool(commands)
+        return reply
 
     def take_commands(self):
         with self.news:
@@ -928,7 +1024,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.connection.shutdown(socket.SHUT_WR)
             self.connection.settimeout(0.5)
-            left, end = 4 * MAX_BODY, time.monotonic() + 2.0
+            left, end = 2 * MAX_RESTORE, time.monotonic() + 2.0       # (more than the biggest thing that's ever accepted)
             while left > 0 and time.monotonic() < end:
                 part = self.rfile.read1(65536)
                 if not part:
@@ -1002,6 +1098,8 @@ class Handler(BaseHTTPRequestHandler):
                            [("X-Show", "1"), ("X-Frame", str(new[0])), ("X-Size", str(self.editor.size)), *extra])
         elif url.path == "/api/app":
             self._json(200, self.editor.app())
+        elif url.path == "/api/backup":
+            self._run(self.editor.session.backup, self.editor.app()["settings"])
         elif url.path == "/api/ping":
             self._json(200, {"scmfd": True, "build": BUILD})
         elif url.path in self.editor.GET:
@@ -1016,7 +1114,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         name = self.editor.POST.get(path)
-        if name is None and path not in ("/api/mfd/show", "/api/stop", "/api/app", "/api/mfd/settings", *self.editor.FROM_MFD):
+        if name is None and path not in ("/api/mfd/show", "/api/stop", "/api/app", "/api/mfd/settings", "/api/restore",
+                                         *self.editor.FROM_MFD):
             self._refuse(404, "Not found")
             return
         if self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding"):
@@ -1026,7 +1125,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
             length = -1
-        if not 0 <= length <= MAX_BODY:
+        if not 0 <= length <= (MAX_RESTORE if path == "/api/restore" else MAX_BODY):
             self._refuse(413, "That's too big")
             return
         try:
@@ -1055,6 +1154,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._run(getattr(self.editor.session, self.editor.FROM_MFD[path]), data)
             else:
                 self._json(200, {})        # the MFD's buttons only work here while the preview is on it
+        elif path == "/api/restore":
+            self._run(self.editor.session.restore, data, self.editor.app()["settings"], then=self.editor.hand_over)
         elif path == "/api/stop":
             self._json(200, {})
             log.info("a newer version of the editor is starting, so this one is closing")
@@ -1062,9 +1163,10 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._run(getattr(self.editor.session, name), data)
 
-    def _run(self, fn, *args):
+    def _run(self, fn, *args, then=None):
         try:
-            self._json(200, self.editor.call(fn, *args))
+            reply = self.editor.call(fn, *args)
+            self._json(200, then(reply) if then else reply)
         except PanelError as e:
             self._json(422, {"error": str(e), "where": e.where})
         except Conflict as e:
@@ -1092,7 +1194,7 @@ def read_settings(folder):
         except (OSError, ValueError) as e:
             log.warning("couldn't read %s, so the defaults are used: %s", name, e)
             out.append({})
-    return config._merge(config.DEFAULTS, out[0]), out[1]
+    return config.with_defaults(out[0]), out[1]
 
 
 def start_from(old, folder):
