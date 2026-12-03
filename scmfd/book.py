@@ -43,13 +43,15 @@ class Book:
 
     # ---- keeping up with the files --------------------------------------------
     def _stamps(self):
-        """What to compare to notice changes: file -> when it changed, and its size."""
+        """What to compare to notice changes: file -> when it changed, its size, and which file on the disk it is.
+        The last one matters: Windows gives two saves a few milliseconds apart the same time, and their sizes can be
+        the same too (panel-2 swapped for panel-5). But every save replaces the file with a new one, so that differs."""
         out = {}
         for name, path in [(pid, self.store.file(pid)) for pid in self.store.ids()] + \
                 [(None, self.store.switch_path), (AUTO, self.store.auto_path), (CONTROLS, self.store.controls_path)]:
             try:
                 st = path.stat()
-                out[name] = (st.st_mtime_ns, st.st_size)
+                out[name] = (st.st_mtime_ns, st.st_size, st.st_ino)
             except OSError:
                 pass
         return out

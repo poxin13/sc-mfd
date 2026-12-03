@@ -288,6 +288,17 @@ assert not book.poll(100.9), "not yet"
 assert book.poll(101.2) and book.panels[five]["name"] == "COMBAT 2" and not book.poll(102.0)
 os.utime(store.file(five), ns=(1, 1))
 assert not book.poll(103.0), "saved again without any changes"
+# two saves so close together that Windows gives them the same time, and the same size as well
+watching = Book(store)                   # (another program watching the same files, so the times here don't matter)
+save(store, five, "COMBAT 3")
+assert watching.poll(200.0) and watching.panels[five]["name"] == "COMBAT 3"
+when = store.file(five).stat().st_mtime_ns
+save(store, five, "COMBAT 4")
+os.utime(store.file(five), ns=(when, when))
+assert store.file(five).stat().st_mtime_ns == when and watching.poll(201.0) and watching.panels[five]["name"] == "COMBAT 4",     "it's a different file on the disk, so the change is still noticed"
+save(store, five, "COMBAT 2")
+assert watching.poll(202.0) and watching.panels[five]["name"] == "COMBAT 2"
+assert not book.poll(103.5) and book.panels[five]["name"] == "COMBAT 2", "(back as it was, so for the first one nothing has changed)"
 
 # swapping, removing and deleting what's showing
 book.open("1", four)
