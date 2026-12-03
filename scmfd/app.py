@@ -22,7 +22,7 @@ import pygame  # noqa: E402
 
 from . import __version__, alerts, checks, panel as panels, startup, styles, winmon  # noqa: E402
 from .config import DATA, FROZEN, ROOT, load_config, load_state, program, save_config, save_state, switch_position  # noqa: E402
-from .crt import CrtCollapse, CrtStartup  # noqa: E402
+from .crt import CrtCollapse, CrtPowerDown, CrtStartup  # noqa: E402
 from .effects import LINK_STYLES, NAMES as EFFECT_NAMES, Effects, level as fx_level  # noqa: E402
 from .hw import InputManager, vidpid  # noqa: E402
 from .keys import KeySender  # noqa: E402
@@ -183,7 +183,8 @@ class App:
         self.power = PowerRules(auto=self.hardware and pcfg.get("auto", True),
                                 off_after_min=_whole(pcfg.get("off_after_min"), 5, 1, 1440),
                                 wake_min=_whole(pcfg.get("wake_min"), 5, 1, 1440),
-                                now=self.clock(), awake=not self.background)
+                                now=self.clock(), awake=not self.background,
+                                down_on_close=pcfg.get("down_on_close", True) is not False)
         self.lights = _whole(st.get("lights"), 50, 0, 100)           # button lights, percent
         ships = st.get("ships") if isinstance(st.get("ships"), list) else []
         self.ships_seen = [s for s in ships if isinstance(s, str) and s][:SHIPS_KEPT]     # newest first
@@ -206,6 +207,7 @@ class App:
         self._next_tray = 0.0
         self.crt = CrtStartup()          # startup animation
         self.crt_off = CrtCollapse()     # the ship's power going off
+        self.crt_down = CrtPowerDown()   # the MFD powering down as Star Citizen closes
         self._mfd_was_on = None          # None = the app has only just started
         self._ready_session = None       # the launch of Star Citizen that has reached its menu
         self._off_again = []             # when to send "off" again, see OFF_AGAIN_S
@@ -422,7 +424,7 @@ class App:
     # ---- display state --------------------------------------------------------
     @property
     def display_on(self):
-        return self.power.on and not self.off_switch and self.brt > 0.0
+        return (self.power.on or self.crt_down.active) and not self.off_switch and self.brt > 0.0
 
     def intensity(self):
         lo, hi = self.cfg["brightness"].get("day", (0.35, 1.0))
@@ -510,6 +512,15 @@ class App:
         on = self.power.on and not self.off_switch
         turned_on = on and self._mfd_was_on is False      # by a button, the knob, the tray or the game
         game_started = self.power.game and not game_was_running
+        game_closed = game_was_running and self.power.game is False
+        if game_closed and was_on and not self.power.on and self._mfd_was_on and self.power.down_on_close:
+            self._stop_animation("Star Citizen closed")
+            self.crt_down.start()
+            log.info("Star Citizen closed, so the MFD powers down: the picture collapses first")
+        elif self.crt_down.active and (self.power.on or self.off_switch):
+            self.crt_down.stop()        # a button, the knob, the tray or the switch got there first
+        # the screen and lights stay on until the picture has collapsed
+        on = on or self.crt_down.active
         self._mfd_was_on = on
         if not on:
             self._stop_animation("the MFD was turned off")
@@ -773,7 +784,7 @@ class App:
     @property
     def animating(self):
         """Something on the screen is moving, so it's drawn more often."""
-        return self.crt.active or self.crt_off.active or self.fx.moving
+        return self.crt.active or self.crt_off.active or self.crt_down.active or self.fx.moving
 
     def play_startup(self, why="play it now"):
         """Play the startup animation, waiting for the MFD screen to light up first if it was off."""
@@ -894,6 +905,7 @@ class App:
         rules, screen, found = self.power, self.mfd_screen, self.releases
         return {
             "auto": rules.auto, "off_after": rules.off_after_min, "wake": rules.wake_min,
+            "power_down": rules.down_on_close,
             "off_after_choices": sorted({*OFF_AFTER_CHOICES, rules.off_after_min}),
             "wake_choices": sorted({*WAKE_CHOICES, rules.wake_min}),
             "backlight": (screen.backlight if self.backlight is None else self.backlight) if screen is not None else None,
@@ -982,6 +994,9 @@ class App:
             self.power.toggle(now)
         elif name == "auto":
             self.power.set_auto(_on_off(value, self.power.auto), now)
+            self._save_power()
+        elif name == "power-down" and value in ("on", "off"):
+            self.power.down_on_close = value == "on"
             self._save_power()
         elif name == "off_after" and _number(value, 1, 1440) is not None:
             self.power.set_times(now, off_after_min=int(value))
@@ -1103,7 +1118,8 @@ class App:
 
     def _save_power(self):
         rules = self.power
-        self.cfg["power"].update(auto=rules.auto, off_after_min=rules.off_after_min, wake_min=rules.wake_min)
+        self.cfg["power"].update(auto=rules.auto, off_after_min=rules.off_after_min, wake_min=rules.wake_min,
+                                 down_on_close=rules.down_on_close)
         save_config(self.cfg)
 
     def _check_startup(self):
@@ -1588,6 +1604,8 @@ class App:
                 log.info("startup animation finished")
         if self.crt_off.active:
             self.crt_off.update(dt)
+        if self.crt_down.active:
+            self.crt_down.update(dt)
         if self._dirty_at is not None and self.t - self._dirty_at > 2.0:
             self.save_state()
         if self.t >= self._next_mon_check:
@@ -1625,7 +1643,7 @@ class App:
             self._draw_hidden(panel, vx, vy, S)
         if self.display_on or self.page.force_on:
             alert = None if self.mirroring else self._alert_color()
-            crt = self.crt if self.crt.active else self.crt_off if self.crt_off.active else None
+            crt = next((c for c in (self.crt_down, self.crt, self.crt_off) if c.active), None)
             if crt is None:
                 panel.blit(self._mirror_page(S) if self.mirroring else self._draw_page(S, alert), (vx, vy))
             else:

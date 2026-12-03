@@ -162,6 +162,8 @@ Small touches that make the MFD feel like part of the ship. Each can be switched
 
 Also in the Settings tab: the screen's backlight and the button lights, a 12 or 24-hour clock, button sounds (five
 styles, or off), the startup animation, Start with Windows, and whether the MFD turns itself on and off with the game.
+When the game closes, the picture collapses like an old CRT and the MFD powers down. You can have it wait a few minutes
+instead.
 
 ## Telemetry
 

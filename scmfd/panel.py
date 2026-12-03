@@ -961,7 +961,7 @@ class Store:
 BACKUP = 1
 # The Settings tab's settings that go in a backup, as the MFD app names them (see App.settings_state). Nothing about
 # this PC is in one: not where Game.log is, the screen's backlight, or whether the app starts with Windows.
-BACKUP_SETTINGS = ("auto", "off_after", "wake", "lights", "flash", "animation", "signal_lost", "effects", "auto_panels",
+BACKUP_SETTINGS = ("auto", "power_down", "off_after", "wake", "lights", "flash", "animation", "signal_lost", "effects", "auto_panels",
                    "sound", "volume", "alert_hit", "alert_missile", "link_style", "clock")
 
 
@@ -971,7 +971,8 @@ def backup_commands(settings):
     if not isinstance(settings, dict):
         return []
     out = []
-    for key, command in (("auto", "auto"), ("animation", "animation"), ("signal_lost", "signal-lost"), ("auto_panels", "auto-panels")):
+    for key, command in (("auto", "auto"), ("power_down", "power-down"), ("animation", "animation"), ("signal_lost", "signal-lost"),
+                         ("auto_panels", "auto-panels")):
         if isinstance(settings.get(key), bool):
             out.append(f"{command}:{'on' if settings[key] else 'off'}")
     for key, command in (("off_after", "off_after"), ("wake", "wake"), ("lights", "lights"), ("flash", "flash"), ("volume", "sound-volume")):

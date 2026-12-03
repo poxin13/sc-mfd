@@ -16,7 +16,7 @@ from collections import deque
 os.environ["SDL_VIDEODRIVER"] = "dummy"      # no window: this must come before the app is loaded
 import pygame  # noqa: E402
 
-from . import app as app_mod, config, effects as fx_mod, layout, pages, panel as panels, styles, widgets, wizard  # noqa: E402
+from . import app as app_mod, config, crt as crt_mod, effects as fx_mod, layout, pages, panel as panels, styles, widgets, wizard  # noqa: E402
 from .render import apply_glow, inner_anchor, inner_edge_point, osb_anchor, osb_edge_point  # noqa: E402
 from .telemetry import ShipData  # noqa: E402
 
@@ -140,6 +140,7 @@ SITUATIONS = {
     "hangar": ("Hangar closing", ""),
     "inactive": ("Game not active", ""),
     "startup": ("Startup animation", ""),
+    "closing": ("Star Citizen closes", ""),
 }
 
 
@@ -313,6 +314,8 @@ class Preview:
         self.let_go()
         self.app.crt.stop()
         self.app.crt_off.stop()
+        self.app.crt_down.stop()
+        self.app.power.set(True, self.app.clock())       # (the last situation may have been the MFD turning off)
         self.ship.reset()
         self.active = "starcitizen.exe"
         zone = self.app.gamelog.now
@@ -526,6 +529,24 @@ class Preview:
         def play():
             self.app.crt.start(0.0)
         return [(4.0, "It plays when the MFD turns on, and at Star Citizen's menu", play)]
+
+    def use_power_down(self, on):
+        """Show Star Citizen closing as the Settings tab's choice has it from now on. Anything else is left as it was."""
+        if isinstance(on, bool):
+            self.app.power.down_on_close = on
+
+    def _steps_closing(self):
+        app = self.app
+
+        def power(on):
+            app.power.set(on, app.clock())
+        if not app.power.down_on_close:
+            return [(1.5, "Still running", lambda: power(True)),
+                    (2.5, "Closed: the MFD stays on for the minutes chosen in Settings...", None),
+                    (2.0, "...then it turns off", lambda: power(False))]
+        return [(1.5, "Still running", lambda: power(True)),
+                (crt_mod.POWER_DOWN_S, "Closed: the picture collapses. Unless it's off in Settings", app.crt_down.start),
+                (2.0, "Then the MFD is off, until you press one of its buttons or the game starts again", lambda: power(False))]
 
     def _steps_button(self, key, b):
         """What this button does, based on its type and status light."""

@@ -2,7 +2,8 @@
 
 A dot warms up in the middle, stretches into a glowing line, and the line opens into the page. The page
 then settles: a small bounce while the glow and scan lines fade. app.py decides when to play it.
-CrtCollapse plays it the other way, when the ship's power goes off.
+CrtCollapse plays it the other way, when the ship's power goes off. CrtPowerDown is that collapse without the picture
+coming back, for the MFD turning itself off when Star Citizen closes.
 """
 import math
 
@@ -165,10 +166,12 @@ SHRINK_AT = SQUEEZE_S
 FADE_AT = SHRINK_AT + SHRINK_S
 BACK_AT = FADE_AT + FADE_S + DARK_S
 COLLAPSE_S = BACK_AT + BACK_S
+POWER_DOWN_S = BACK_AT       # the MFD turning itself off: the same, and then it stays dark
 
 
 class CrtCollapse(CrtStartup):
     """An old CRT switching off. Same beam as the startup animation, played the other way."""
+    ends_at = COLLAPSE_S
 
     @property
     def shows_page(self):
@@ -180,7 +183,7 @@ class CrtCollapse(CrtStartup):
     def update(self, dt, screen_on=True):
         if self.stage == "play":
             self.t += min(dt, MAX_STEP_S)
-            if self.t >= COLLAPSE_S:
+            if self.t >= self.ends_at:
                 self.stage = None
 
     def draw(self, panel, area, page, color, level):
@@ -211,3 +214,8 @@ class CrtCollapse(CrtStartup):
             _dim(back, _smooth((self.t - BACK_AT) / BACK_S))
             panel.blit(back, area.topleft)
         panel.set_clip(clip)
+
+
+class CrtPowerDown(CrtCollapse):
+    """The MFD turning itself off as Star Citizen closes: the same collapse, but the picture doesn't come back."""
+    ends_at = POWER_DOWN_S

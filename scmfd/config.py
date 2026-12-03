@@ -91,7 +91,10 @@ DEFAULTS = {
     "power": {
         # false = only the knob push and the tray menu turn them on and off.
         "auto": True,
-        # Turn off this many minutes after Star Citizen closes.
+        # true = power down the moment Star Citizen closes: the picture collapses like an old CRT, then they turn
+        # off. false = they stay on for off_after_min first, and turn off without the animation.
+        "down_on_close": True,
+        # Turn off this many minutes after Star Citizen closes (when down_on_close is false).
         "off_after_min": 1,
         # While it isn't running, pressing any MFD button turns them on for this many minutes.
         "wake_min": 1,

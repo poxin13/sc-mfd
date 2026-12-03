@@ -445,7 +445,7 @@ const SITUATION_GROUPS = [
   ["Your buttons", ["second_press", "turrets", "eject"]],
   ["Alerts", ["hit", "missile", "warnings", "hangar"]],
   ["Ship and pilot", ["powered_down", "ship_power", "on_foot", "seat", "death"]],
-  ["The MFD app", ["inactive", "startup"]],
+  ["The MFD app", ["inactive", "startup", "closing"]],
 ];
 
 function buildSituations() {
@@ -2230,6 +2230,13 @@ function settingsPane() {
   const section = (title, ...children) => el("section", { className: "field" }, el("span", { className: "name" }, title), ...children);
   const state = (kind, text) => el("p", { className: `state ${kind}` }, text);
   const off = s.sound === "off";
+  const powerDown = s.power_down !== undefined && checkbox("power_down",
+    "Power down as soon as Star Citizen closes: the picture collapses like an old CRT, then the MFD turns off",
+    s.power_down, (on) => {
+      setApp(`power-down:${on ? "on" : "off"}`);
+      post("/api/show", { situation: "closing", power_down: on }).catch(report);      // so you can see it
+    });
+  if (powerDown) powerDown.querySelector("input").disabled = !s.auto;
 
   if (gamelogAsked !== null && JSON.stringify(s.gamelog) !== gamelogAsked) {
     if (!s.gamelog.problem) gamelogTyped = null;           // it's using it now; if not, what you typed stays to fix
@@ -2292,7 +2299,12 @@ function settingsPane() {
         + "MISL CLR stops the missile demo.")),
     section("Turning on and off",
       onOff("auto", "Follow Star Citizen: on at its menu, off after it closes", s.auto, "auto"),
-      field("After Star Citizen closes, turn off in", choose("off_after", s.off_after_choices.map((v) => [v, minutes(v)]), s.off_after, "off_after", !s.auto)),
+      ...(powerDown ? [
+        powerDown,
+        el("div", { className: "buttons" }, button("Demo Star Citizen closing", () => post("/api/show", { situation: "closing", power_down: s.power_down }).catch(report))),
+      ] : []),
+      field("If that's off, turn off after Star Citizen closes in", choose("off_after", s.off_after_choices.map((v) => [v, minutes(v)]), s.off_after, "off_after", !s.auto || s.power_down === true),
+        "There's no animation then."),
       field("After a button press, stay on for", choose("wake", s.wake_choices.map((v) => [v, minutes(v)]), s.wake, "wake", !s.auto)),
       onOff("startup", "Start with Windows", s.startup, "startup")),
     section("Startup animation",

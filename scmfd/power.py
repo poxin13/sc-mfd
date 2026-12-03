@@ -1,7 +1,7 @@
 """When the MFD (screen and button lights) should be on.
 
-Automatic: on from Star Citizen's menu until it closes, then off a few minutes later. While it isn't
-running, or is still loading, any MFD button turns the MFD on for a few minutes.
+Automatic: on from Star Citizen's menu until it closes, then off straight away (the usual way) or a few minutes
+later. While it isn't running, or is still loading, any MFD button turns the MFD on for a few minutes.
 By hand (knob push or tray menu): takes priority until Star Citizen next starts or closes.
 """
 import logging
@@ -36,9 +36,10 @@ def reached_menu(now, started_at, seen_at, game_log):
 class PowerRules:
     """Just the rules: no hardware and no clock of its own. Times are in seconds."""
 
-    def __init__(self, auto=True, off_after_min=5, wake_min=5, now=0.0, awake=True):
+    def __init__(self, auto=True, off_after_min=5, wake_min=5, now=0.0, awake=True, down_on_close=False):
         self.auto = bool(auto)
-        self.off_after_min = off_after_min    # stay on this long after Star Citizen closes
+        self.down_on_close = bool(down_on_close)    # off the moment Star Citizen closes, instead of minutes later
+        self.off_after_min = off_after_min    # ...or stay on this long after it closes
         self.wake_min = wake_min              # stay on this long after a button press
         self.game = None                      # is Star Citizen running? None = not known yet
         self.manual = None if self.auto else True     # set by hand: True = on, False = off, None = automatic
@@ -56,7 +57,8 @@ class PowerRules:
                     self.manual = None
                 elif closed:
                     # if you'd already switched it off, closing the game doesn't switch it back on
-                    self.until = now + self.off_after_min * 60 if self.on else now
+                    stays = self.on and not self.down_on_close
+                    self.until = now + self.off_after_min * 60 if stays else now
                     self.manual = None
         self.on = self._decide(now)
         return self.on
