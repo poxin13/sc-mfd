@@ -439,11 +439,33 @@ function showKeys() {
 }
 
 // ---- situations and messages ---------------------------------------------------------------
+// The situations, in the groups they're listed in. One that isn't here yet goes at the end, under "More".
+const SITUATION_GROUPS = [
+  ["Flying", ["flying", "landed", "gear", "vtol", "nav", "quantum"]],
+  ["Your buttons", ["second_press", "turrets", "eject"]],
+  ["Alerts", ["hit", "missile", "warnings", "hangar"]],
+  ["Ship and pilot", ["powered_down", "ship_power", "on_foot", "seat", "death"]],
+  ["The MFD app", ["inactive", "startup"]],
+];
+
 function buildSituations() {
   const show = (situation) => post("/api/show", { situation }).catch(report);
-  for (const [id, title] of Object.entries(info.situations)) {
-    $("situations").append(el("button", { type: "button", data: { id }, on: { click: () => show(id) } }, title));
-    $("situation-list").append(el("option", { value: id }, title));       // the same choices, for narrow windows
+  const known = info.situations;
+  const groups = SITUATION_GROUPS.map(([title, ids]) => [title, ids.filter((id) => id in known)]);
+  const listed = new Set(groups.flatMap(([, ids]) => ids));
+  groups.push(["More", Object.keys(known).filter((id) => !listed.has(id))]);
+  for (const [title, ids] of groups) {
+    if (!ids.length) continue;
+    const heading = el("h3", { id: `situations-${title.toLowerCase().replaceAll(" ", "-")}` }, title);
+    const group = el("div", { className: "situation-group", role: "group" }, heading);
+    group.setAttribute("aria-labelledby", heading.id);
+    const options = el("optgroup", { label: title });       // the same choices, for narrow windows
+    for (const id of ids) {
+      group.append(el("button", { type: "button", data: { id }, on: { click: () => show(id) } }, known[id]));
+      options.append(el("option", { value: id }, known[id]));
+    }
+    $("situations").append(group);
+    $("situation-list").append(options);
   }
   $("situation-list").addEventListener("change", (e) => show(e.target.value));
 }
@@ -487,7 +509,7 @@ function showStatus() {
     shownText = text;
     $("playing").textContent = text;
   }
-  for (const node of $("situations").children) {
+  for (const node of $("situations").querySelectorAll("button")) {
     node.setAttribute("aria-pressed", String(!status.demo && node.dataset.id === status.situation));
   }
   if (document.activeElement !== $("situation-list")) $("situation-list").value = status.situation;
@@ -509,7 +531,7 @@ function showAround() {
   $("save").disabled = $("discard").disabled = !unsaved && !problem;
   $("undo").disabled = !canUndo && !problem;
   $("redo").disabled = !canRedo;
-  for (const node of $("situations").children) {
+  for (const node of $("situations").querySelectorAll("button")) {
     const missing = !now.can_show.includes(node.dataset.id);
     node.disabled = missing;
     node.title = missing ? "This needs a matching button with a key" : "";
