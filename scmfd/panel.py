@@ -587,6 +587,13 @@ def _write(path, data):
         tmp.unlink(missing_ok=True)
 
 
+def _made(name):
+    """When a file in older/ was made, from its name: ("2026-12-01 18-00-00", 3) for "ship 2026-12-01 18-00-00 3.json".
+    ("", 0) for a name that doesn't say."""
+    found = re.search(r" (\d{4}-\d\d-\d\d \d\d-\d\d-\d\d)(?: (\d{1,9}))?\.json$", name)
+    return (found.group(1), int(found.group(2) or 1)) if found else ("", 0)
+
+
 def _write_new(path, data):
     """Write a new file. It's an error if there's already one there."""
     with open(path, "xb") as f:
@@ -638,7 +645,11 @@ class Store:
         """Put a new file in older/, such as "ship 2026-12-01 18-00-00.json". It never replaces one that's there, even
         if another program is doing the same thing. Returns its name."""
         self.older.mkdir(parents=True, exist_ok=True)
-        name, k, busy = f"{name} {time.strftime('%Y-%m-%d %H-%M-%S')}", 1, 0
+        name, busy = f"{name} {time.strftime('%Y-%m-%d %H-%M-%S')}", 0
+        # after any from this same second, even if earlier ones have been cleared away since: the numbers are the
+        # order they were made in (see _versions)
+        k = max((_made(f.name)[1] for f in self.older.iterdir() if f.name.startswith(name) and _made(f.name)[0] == name[-19:]),
+                default=0) + 1
         while True:
             path = self.older / f"{name}{f' {k}' if k > 1 else ''}.json"
             try:
@@ -668,14 +679,10 @@ class Store:
             return ""
 
     def _versions(self, pid):
-        """A panel's earlier saved versions, oldest first."""
-        found = []
-        for f in self.older.glob(f"{pid} [0-9][0-9][0-9][0-9]-*.json"):
-            try:
-                found.append((f.stat().st_mtime_ns, f.name, f))
-            except OSError:
-                continue             # another program has just removed it
-        return [f for _, _, f in sorted(found)]
+        """A panel's earlier saved versions, oldest first. The order is in their names (the time, then a number for
+        each one made in the same second), not in the times the disk keeps: some disks only keep those to the second
+        or two, and then twenty saves in a row would all look as old as each other."""
+        return sorted(self.older.glob(f"{pid} [0-9][0-9][0-9][0-9]-*.json"), key=lambda f: (_made(f.name), f.name))
 
     # ---- your library
     def set_up(self):

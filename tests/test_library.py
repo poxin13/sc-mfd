@@ -167,6 +167,13 @@ for k in range(1, 26):
 store.save(panel("B1"), b)
 store.save(dict(mine, name="X"))
 assert [store.read(f)["name"] for f in store._versions(a)] == [f"A{k}" for k in range(5, 25)], "each panel keeps its own 20"
+order, oldest = [f.name for f in store._versions(a)], min(f.stat().st_mtime_ns for f in store._versions(a))
+for f in store._versions(a):
+    os.utime(f, ns=(oldest, oldest))            # a disk that only keeps time to the second: they all look as old
+assert [f.name for f in store._versions(a)] == order, "the order is in their names, so it can't be mixed up"
+assert len({P._made(name)[0] for name in order}) <= 3 and len({P._made(name) for name in order}) == 20, "(made in the same second or two)"
+assert P._made("ship 2026-12-01 18-00-00.json") == ("2026-12-01 18-00-00", 1) and P._made("ship 2026-12-01 18-00-00 12.json")[1] == 12
+assert P._made("unreadable ship 2026-12-01 18-00-00 3.json") == ("2026-12-01 18-00-00", 3) and P._made("ship.json") == ("", 0)
 assert [store.read(f)["name"] for f in store._versions(b)] == ["B0"] and [store.read(f) for f in store._versions("ship")] == [mine]
 assert store._versions("panel") == []
 assert not list(store.folder.rglob("*.tmp"))
