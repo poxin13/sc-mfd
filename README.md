@@ -6,10 +6,15 @@ that are off, gear and VTOL, hits and missile locks, where you are. You lay the 
 editor with a live preview.
 
 <p align="center">
-  <img src="docs/demo.gif" width="420" alt="The MFD's screen powering on, linking to a ship as you sit down, showing the landing gear moving, a second press to switch weapons off, the remote turret menu, a hit, a missile lock, and powering down">
+  <img src="docs/demo.gif" width="420" alt="The MFD's screen linking to a ship as you sit down, the landing gear moving, a second press to switch weapons off, the remote turret menu, a hit, a missile warning, the warnings list, and the ship powering down">
 </p>
 
 This is an unofficial project. It isn't connected to Cloud Imperium Games, Roberts Space Industries or WINCTRL.
+
+> [!NOTE]
+> **Star Citizen 5.0:** SC MFD works in the live PU. On the current 5.0 PTU the game doesn't send its telemetry, so
+> there's no ship data to show there. If telemetry is in the 5.0 release, SC MFD will likely need an update when it
+> launches.
 
 ## What you need
 
