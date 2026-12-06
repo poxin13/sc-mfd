@@ -18,6 +18,8 @@ This is an unofficial project. It isn't connected to Cloud Imperium Games, Rober
   screen. Once it's installed, the screen shows up in Windows as a 768 x 1024 display.
 - Windows 10 or 11, and Star Citizen.
 
+For now it's made for one CarrierAce MFD. Other MFDs, and two or more at once, aren't supported yet.
+
 `SC-MFD.exe` is a single file. There's nothing to install.
 
 ## Getting started
