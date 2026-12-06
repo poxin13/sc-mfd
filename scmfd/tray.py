@@ -1,7 +1,8 @@
 """Icon by the Windows clock (the system tray), with a right-click menu.
 
 It runs on its own thread. The app gives it the menu with show(), and collects what you chose with
-poll(), so nothing here touches the rest of the app. It also passes on three things from Windows:
+poll(), so nothing here touches the rest of the app. notify() shows a Windows notification; clicking it opens the
+editor. It also passes on three things from Windows:
 "resume" (the PC woke up), "exit" (Windows asked the app to close, such as for a restart) and "session-end" (Windows is
 shutting down or you're signing out).
 """
@@ -21,10 +22,12 @@ log = logging.getLogger("scmfd.tray")
 WM_DESTROY, WM_CLOSE, WM_QUERYENDSESSION, WM_ENDSESSION = 0x02, 0x10, 0x11, 0x16
 WM_TIMER, WM_LBUTTONUP, WM_RBUTTONUP, WM_POWERBROADCAST = 0x113, 0x202, 0x205, 0x218
 WM_DISPLAYCHANGE = 0x7E
-WM_APP_TRAY, WM_APP_UPDATE, WM_APP_QUIT = 0x8001, 0x8002, 0x8003
+WM_APP_TRAY, WM_APP_UPDATE, WM_APP_QUIT, WM_APP_NOTIFY = 0x8001, 0x8002, 0x8003, 0x8004
+NIN_BALLOONUSERCLICK = 0x405            # the notification was clicked
 RESUMED = (0x07, 0x12)                  # PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
-NIF_MESSAGE, NIF_ICON, NIF_TIP = 1, 2, 4
+NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 1, 2, 4, 0x10
+NIIF_INFO = 1
 MF_GRAYED, MF_CHECKED, MF_POPUP, MF_SEPARATOR = 0x1, 0x8, 0x10, 0x800
 RETRY_MS = 3000                         # at sign-in the taskbar may not be ready yet
 
@@ -78,6 +81,8 @@ class Tray:
         self._added = False
         self._icons = {}
         self._handled_end = threading.Event()   # set once the app has dealt with "session-end"
+        self.notices = []                       # (title, text) of each notification asked for, newest last
+        self._shown = 0                         # how many of them have been dealt with
 
     # ---- used by the app's main thread ----------------------------------------
     def start(self):
@@ -97,6 +102,14 @@ class Tray:
             self._state = new
         if redraw and self._hwnd:
             self._u.PostMessageW(self._hwnd, WM_APP_UPDATE, 0, 0)
+
+    def notify(self, title, text):
+        """A Windows notification from the tray icon. Clicking it opens the editor. If the icon isn't there yet, it's
+        shown once it is."""
+        with self._lock:
+            self.notices.append((title[:63], text[:255]))
+        if self._hwnd:
+            self._u.PostMessageW(self._hwnd, WM_APP_NOTIFY, 0, 0)
 
     def poll(self):
         """The commands chosen since the last call."""
@@ -219,10 +232,25 @@ class Tray:
             if self._added:
                 self._u.KillTimer(self._hwnd, 1)
                 log.info("tray icon ready")
+                self._show_notices()
             else:
                 self._u.SetTimer(self._hwnd, 1, RETRY_MS, None)
         else:
             self._s.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(data))
+
+    def _show_notices(self):
+        """The newest notification that hasn't been shown yet: older ones would only be covered by it."""
+        with self._lock:
+            waiting, self._shown = self.notices[self._shown:], len(self.notices)
+        if not waiting:
+            return
+        title, text = waiting[-1]
+        data = self._NotifyIcon()
+        data.cbSize = ctypes.sizeof(self._NotifyIcon)
+        data.hwnd, data.id, data.flags = self._hwnd, 1, NIF_INFO
+        data.info, data.infoTitle, data.infoFlags = text, title, NIIF_INFO
+        if not self._s.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(data)):
+            log.warning("the notification couldn't be shown: %s", title)
 
     def _on_message(self, hwnd, msg, wparam, lparam):
         try:
@@ -237,6 +265,12 @@ class Tray:
         if msg == WM_APP_TRAY:
             if lparam & 0xFFFF in (WM_RBUTTONUP, WM_LBUTTONUP):
                 self._open_menu()
+            elif lparam & 0xFFFF == NIN_BALLOONUSERCLICK:
+                self._commands.put("editor")
+            return 0
+        if msg == WM_APP_NOTIFY:
+            if self._added:
+                self._show_notices()
             return 0
         if msg == WM_APP_UPDATE:
             self._update_icon()

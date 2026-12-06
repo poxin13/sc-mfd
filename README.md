@@ -25,7 +25,8 @@ This is an unofficial project. It isn't connected to Cloud Imperium Games, Rober
 1. Download `SC-MFD.exe` from the [latest release](../../releases/latest) and give it a folder of its own, such as
    `Documents\SC MFD`. It keeps your panels and settings in a `my-setup` folder beside it.
 2. Run it. It lives in the tray, by the clock. It isn't signed, so the first time Windows may say "Windows protected
-   your PC": choose **More info**, then **Run anyway**.
+   your PC": choose **More info**, then **Run anyway**. If it can't find the MFD's screen, a notification says so and
+   it waits in the tray until the screen appears.
 3. Right-click the tray icon and choose **Open the editor**.
 4. In the editor, open **Settings** and work down the **Setup** list. The one that matters most is telemetry: press
    **Switch it on**, then close the RSI Launcher completely and start it again. Without it, the game sends no ship data.
@@ -121,7 +122,7 @@ in three sizes.
 | Widget | What it shows |
 |---|---|
 | **Ship name** | The ship you're in |
-| **Warnings** | Only what needs attention: cautions, systems that are off, low hydrogen, open or unlocked doors, and flight assists that aren't how you usually fly |
+| **Warnings** | Only what needs attention: cautions, systems that are off, low hydrogen, flight assists that aren't how you usually fly, and open or unlocked doors if the game reports them |
 | **Caution lights**, **Power**, **Flight modes** | Everything, not just the problems |
 | **Flight data**, **Heading** | Speed, vertical speed, G, and a heading tape |
 | **Hydrogen**, **Boost** | A bar that turns amber, then red |
@@ -182,15 +183,18 @@ counts, so the MFD doesn't show them. It only shows what the game actually says.
 
 ## What goes online
 
-Two small things, both from the MFD app and never the editor. You can switch either off in Settings.
+Three small things, all from the MFD app and never the editor. You can switch each one off in Settings.
 
 - **The ship list.** The game names ships by class (`RSI_Zeus_CL`), so the app carries a list of proper names and
   ejection seats from the [Star Citizen Wiki](https://star-citizen.wiki). It checks this project's GitHub for a newer
   copy once a day. The list is only a hint: a ship that isn't on it works the same as ever.
 - **Update checks.** Once a day it asks GitHub whether there's a newer release, and tells you in the tray menu, on
   MENU and in Settings. Nothing is downloaded or installed.
+- **Exec hangar timings.** The exec hangar widget works out the hangar's cycle the same way as Xyxyll's
+  [exec.xyxyll.com](https://exec.xyxyll.com), and downloads the site's timings every six hours, because they shift
+  when a patch comes out. Switched off, it keeps using the last timings it has.
 
-Both are the same request for everyone, so nothing about you or your ship is sent.
+All three are the same request for everyone, so nothing about you or your ship is sent.
 
 ## Updating and backups
 
@@ -229,7 +233,7 @@ py -m venv .venv
 .venv\Scripts\pythonw -m scmfd
 ```
 
-`python -m scmfd.editor` opens the editor on its own. Your files go in `my-setup` in this folder.
+Without the MFD, add `--window` to see it in a window. `python -m scmfd.editor` opens the editor on its own. Your files go in `my-setup` in this folder.
 
 ```
 python tests/run_all.py

@@ -4,7 +4,8 @@
 The site has no API: its timing constants live in app.js and are updated by hand
 when a patch shifts the cycle. So this downloads app.js now and then, reads those
 constants out of it, and runs the same calculation locally. The last good values are
-cached in hangar_cache.json so it also works offline."""
+cached in hangar_cache.json so it also works offline, and Settings can switch the
+downloads off: then it keeps using the last timings it has."""
 import json
 import logging
 import math
@@ -91,7 +92,9 @@ class HangarStatus:
         self.fetched_at = None       # epoch seconds of the last good download
         self.error = None            # text of the last failed download, if any
         self.refresh_s = max(0.25, float(refresh_hours)) * 3600
-        self.network = network
+        self.network = network       # may it download new timings? (switched off in Settings, it uses the last ones)
+        self._running = False
+        self._wake = threading.Event()
         self._load_cache()
         self._set(self.params)
 
@@ -120,13 +123,28 @@ class HangarStatus:
         self.params = p
 
     def start(self):
-        if self.network:
+        if self.network and not self._running:
+            self._running = True
             threading.Thread(target=self._loop, name="hangar", daemon=True).start()
+
+    def choose(self, network):
+        """Downloading switched on or off in Settings. Switched on, it looks straight away."""
+        self.network = bool(network)
+        if self._running:
+            self._wake.set()
+        self.start()
+
+    def status(self):
+        """For the Settings tab: which patch the timings are for, and how the last download went."""
+        return {"patch": str(self.params.get("patch") or ""), "updated": str(self.params.get("updated") or ""),
+                "checked": self.fetched_at is not None, "problem": self.error is not None}
 
     def _loop(self):
         while True:
-            self.refresh()
-            time.sleep(self.refresh_s if self.error is None else min(self.refresh_s, 900))
+            if self.network:
+                self.refresh()
+            self._wake.wait(self.refresh_s if self.error is None else min(self.refresh_s, 900))
+            self._wake.clear()
 
     def refresh(self):
         try:

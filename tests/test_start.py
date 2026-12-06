@@ -16,7 +16,8 @@ import types
 
 APP = pathlib.Path(__file__).resolve().parent.parent
 CASES = {"background": (["--background"], True), "background, no screen": (["--background"], False),
-         "by hand": ([], True), "show on mfd": (["--background"], True), "new setup": ([], True)}
+         "by hand": ([], True), "by hand, no screen": ([], False), "show on mfd": (["--background"], True),
+         "new setup": ([], True)}
 if "--case" not in sys.argv:            # each start gets its own process, as it does for real
     for name in CASES:
         done = subprocess.run([sys.executable, __file__, "--case", name], timeout=90)
@@ -31,7 +32,7 @@ sys.path.insert(0, str(APP))
 import pygame  # noqa: E402
 
 import scmfd.app as A  # noqa: E402
-from scmfd import config, gamelog, hangar, keys, lights as L, mirror as M, panel as P, power as W, release, screen as S, winmon  # noqa: E402
+from scmfd import config, gamelog, hangar, keys, lights as L, mirror as M, panel as P, power as W, release, screen as S, tray as T, winmon  # noqa: E402
 from scmfd.mirror import Mirror  # noqa: E402
 
 folder = pathlib.Path(tempfile.mkdtemp(prefix="scmfd start ")) / "my-setup"
@@ -74,6 +75,8 @@ class FakeDdc:
 
 
 S.Ddc, S.Screen.SETTLE_S = FakeDdc, 0.01
+T.Tray._show_notices = lambda self: None         # notifications are written down, but never pop up on this PC
+A.NO_SCREEN_NOTICE_S = 0.5
 A.Lights = lambda device: L.Lights(device, write=lambda data: writes.append(data) or True)
 winmon.style_window = winmon.set_foreground = lambda *a, **k: None
 winmon.single_instance = lambda name: name == "SCMFD_single_instance"       # so it works while an MFD app is running
@@ -147,6 +150,7 @@ def look_after(secs=3.0):
         results["threads"] = {t.name for t in threading.enumerate() if t.is_alive()}
         results["on"], results["ready"] = app.power.on, bool(app._game_ready())
         results["tray"] = bool(app.tray._hwnd and app.tray._thread.is_alive())
+        results["notices"], results["status"] = list(app.tray.notices), app._status()
         results["commands"], results["writes"] = list(commands), list(writes)
         results["dimmed"] = app.fx.dim_k          # the game isn't the window in front (1), or it is (0)
         results["ok"] = True
@@ -252,7 +256,7 @@ app = apps[0]
 assert type(app.gamelog) is gamelog.GameLog and app.hardware and not app.window_mode, "never a window on the main monitor"
 assert {"game watch", "gamelog", "telemetry", "MFD screen", "mirror", "mirror buttons"} <= results["threads"], results["threads"]
 assert results["tray"] and results["pid"] == str(os.getpid()) and not (folder / "scmfd.pid").exists()
-expect_on = results["ready"] or CASE in ("by hand", "new setup", "show on mfd")
+expect_on = results["ready"] or CASE in ("by hand", "by hand, no screen", "new setup", "show on mfd")
 assert results["on"] == expect_on, (CASE, results["ready"])
 power = [v for c, v in results["commands"] if c == S.POWER]
 if CASE == "show on mfd":
@@ -265,6 +269,10 @@ else:
     level = L.percent_to_level(min(app.lights, A.LIGHT_STEP) if results["dimmed"] == 1 else app.lights)
     assert results["dimmed"] in (0, 1) and results["writes"][-1] == L.report(level if expect_on else 0), results["dimmed"]
 assert (app.mon is mfd) == connected
+if CASE == "by hand, no screen":       # it waits in the tray, and says why
+    assert results["notices"] == [A.NO_SCREEN_NOTICE] and results["status"] == "Waiting for the MFD's screen", results
+else:
+    assert not results["notices"] and (results["status"] == "Waiting for the MFD's screen") == (not connected), results
 assert FakeDdc.v[S.POWER] == S.ON, "closing leaves the screen on"
 assert not app.tray._thread.is_alive() and not sent
 assert not problems, problems

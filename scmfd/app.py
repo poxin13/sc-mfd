@@ -49,7 +49,12 @@ log = logging.getLogger("scmfd")
 PID_PATH = DATA / "scmfd.pid"
 ALREADY_RUNNING = 3     # exit code if an MFD app is already running
 HELD_ACTIONS = {"power_off", "profile_1", "profile_2", "profile_3"}
-MONITOR_WAIT_S = 45     # how long to wait at start-up for the USB display to appear
+# Started by hand without the MFD's screen: it waits in the tray, and says so if the screen isn't there after this long
+NO_SCREEN_NOTICE_S = 5.0
+NO_SCREEN_NOTICE = ("The MFD's screen isn't connected",
+                    "SC MFD is running in the tray, and will use the screen as soon as it appears. Check that "
+                    "DisplayLink's driver is installed and both of the MFD's USB cables are plugged in. "
+                    "Click here to open the editor and its Setup list.")
 ANIMATION_FPS = 60      # while the startup animation plays, so it's smooth
 # While Windows sets up its displays (at sign-in, or after sleep, a replug or a display change), the MFD's
 # backlight could come back on without the screen reporting it. So if the MFD should be off, it's told
@@ -197,6 +202,7 @@ class App:
         self.restore_on_exit = True      # wake the screen before closing, so it's never stuck off
         self._light_repeat = None        # [action, step, when to step again] while DAY / NGT is held
         self._mon_missing = False
+        self._no_screen_notice_at = None     # started by hand without the MFD's screen: when to say so
         self._starts_with_windows = False
         self.signal_lost_until = -1.0    # SIGNAL LOST after an eject, until this time
         self._eject_watch = None         # after EJECT is sent: what to look for, to tell whether you really left
@@ -257,7 +263,8 @@ class App:
         self._refuel_seen = None      # the last REFUEL COMPLETE that was checked
         hcfg = self.cfg["hangar"]
         self.hangar = HangarStatus(refresh_hours=hcfg.get("refresh_hours", 6),
-                                   network=not args.snapshot) if hcfg.get("enabled", True) else None
+                                   network=not args.snapshot and hcfg.get("update", True) is not False) \
+            if hcfg.get("enabled", True) else None
         gcfg = self.cfg["gamelog"]
         self.gamelog = GameLog(gcfg.get("path", "")) if gcfg.get("enabled", True) else None
         d = self.cfg["display"]
@@ -314,23 +321,17 @@ class App:
             return
         mons = winmon.list_monitors()
         mon = None if self.window_mode else winmon.pick_monitor(mons, self.cfg["display"]["monitor"])
-        if mon is None and not self.window_mode:
-            log.info("MFD screen not found yet, waiting up to %ds for it", MONITOR_WAIT_S)
-            deadline = time.monotonic() + MONITOR_WAIT_S
-            while mon is None and time.monotonic() < deadline:
-                time.sleep(1.0)
-                mons = winmon.list_monitors()
-                mon = winmon.pick_monitor(mons, self.cfg["display"]["monitor"])
         for m in mons:
             log.info("monitor: %s", m)
-        if mon is None:
-            if not self.window_mode:
-                log.warning("No MFD screen found - running in a window instead")
-                self.hardware = False
-                self.power = PowerRules(auto=False)
+        if mon is not None:
+            self._open_fullscreen(mon)
+        elif self.window_mode:
             self._open_window(mons)
         else:
-            self._open_fullscreen(mon)
+            # started by hand, but the screen isn't there (often because DisplayLink's driver isn't installed yet):
+            # wait for it in the tray, as at sign-in, and say so if it still isn't there in a moment
+            self._open_hidden()
+            self._no_screen_notice_at = self.t + NO_SCREEN_NOTICE_S
 
     def _open_window(self, mons):
         self.window_mode = True
@@ -768,6 +769,8 @@ class App:
 
     def _status(self):
         """Short explanation for the tray icon."""
+        if self.hardware and (self.mon is None or self._mon_missing):
+            return "Waiting for the MFD's screen"
         if (self.power.auto and not self.power.on and self.game_watch.running
                 and self._ready_session != self.game_watch.session):
             return "Off: waiting for Star Citizen's menu"
@@ -920,6 +923,8 @@ class App:
             "effects": {name: self.fx.on(name) for name in EFFECT_NAMES},
             "link_style": self.fx.link_style, "link_styles": [list(x) for x in LINK_STYLES.items()],
             "auto_panels": bool(self.cfg["auto_panels"].get("enabled", True)),
+            "hangar": {"update": self.cfg["hangar"].get("update", True) is not False, **self.hangar.status()}
+            if self.hangar is not None else None,
             "ships": {"use": self.ship_list.use, "update": self.ship_list.update, "count": len(self.ship_list.ships),
                       "made": self.ship_list.ships.made, "game": self.ship_list.ships.game},
             "sound": self.sounds.style, "sounds": [list(x) for x in SOUND_STYLES.items()], "volume": self.sounds.volume,
@@ -1050,6 +1055,11 @@ class App:
             self.cfg.setdefault("updates", {})["check"] = value == "on"
             save_config(self.cfg)
             self.releases.choose(value == "on")
+        elif name == "hangar-update" and value in ("on", "off"):
+            self.cfg["hangar"]["update"] = value == "on"
+            save_config(self.cfg)
+            if self.hangar is not None and not self.args.snapshot:      # (a preview never downloads anything)
+                self.hangar.choose(value == "on")
         elif name == "check-update":
             self.releases.check_now()
         elif name == "download":
@@ -1611,6 +1621,11 @@ class App:
         if self.t >= self._next_mon_check:
             self._next_mon_check = self.t + MONITOR_CHECK_S
             self.check_monitor()
+        if self._no_screen_notice_at is not None and self.t >= self._no_screen_notice_at:
+            self._no_screen_notice_at = None
+            if self.mon is None and self.tray is not None:
+                log.info("still no MFD screen, so a notification says so")
+                self.tray.notify(*NO_SCREEN_NOTICE)
 
     def mark_dirty(self):
         self._dirty_at = self.t

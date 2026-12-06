@@ -2337,6 +2337,13 @@ function settingsPane() {
       el("p", { className: "hint" }, `${s.ships.count ? `The list on this PC has ${s.ships.count} ships${s.ships.made ? `, from ${s.ships.made}` : ""}${s.ships.game ? ` (${s.ships.game})` : ""}. ` : ""}`
         + "Everything works without it: a ship that isn't in it is named as the game names it. Checking for a newer one fetches "
         + "one small file from this project's files on GitHub, the same for everyone, so nothing about you or your ship is sent.")),
+    s.hangar && section("Exec hangar",
+      onOff("hangar_update", "Download the hangar's timings from exec.xyxyll.com every few hours", s.hangar.update, "hangar-update"),
+      s.hangar.update && s.hangar.problem && state("bad", "The last download didn't work, so the widget is using the timings it already had."),
+      el("p", { className: "hint" }, `${s.hangar.patch && s.hangar.patch !== "?" ? `The timings on this PC are for ${s.hangar.patch}${s.hangar.updated && s.hangar.updated !== "?" ? `, from ${s.hangar.updated}` : ""}. ` : ""}`
+        + "The exec hangar widget works out the cycle the same way as Xyxyll's exec.xyxyll.com, whose timings change when a patch shifts it. "
+        + "Off, nothing is downloaded and the widget keeps using the last timings it has, which can drift after a patch. "
+        + "It's the same request for everyone, so nothing about you is sent.")),
     s.version && section("App updates",
       onOff("update_check", "Check for updates when the app starts, and once a day", s.version.check, "update-check"),
       s.version.newer

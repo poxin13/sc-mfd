@@ -192,7 +192,9 @@ DEFAULTS = {
     # Executive hangar (PYAM) status at the top of the SHIP page. The schedule is read
     # from exec.xyxyll.com's app.js and checked again every refresh_hours.
     # While the hangars are open, the countdown turns amber for the last closing_soon_min minutes (0 = never).
-    "hangar": {"enabled": True, "refresh_hours": 6, "closing_soon_min": 30},
+    # update: download the exec hangar's timings from exec.xyxyll.com every refresh_hours. Switched off (in Settings
+    # too), nothing is downloaded and the widget keeps using the last timings it has.
+    "hangar": {"enabled": True, "update": True, "refresh_hours": 6, "closing_soon_min": 30},
     # Status from Star Citizen's Game.log on the SHIP page. path "" = find it automatically.
     "gamelog": {"enabled": True, "path": ""},
     # The game's local telemetry stream (needs GRPC_CLIENT_SERVER_ENABLED=true for 4.10 LIVE).

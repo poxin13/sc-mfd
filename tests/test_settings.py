@@ -188,6 +188,25 @@ app.on_tray("ships-update:on")
 assert app.cfg["ships"] == {"enabled": True, "update": True} and app.ship_list.find("ANVL_Arrow_200000439556") is not None
 print("the ship list: used or not, and kept up to date or not, as you choose")
 
+# ---- the exec hangar's timings: downloaded from exec.xyxyll.com, or not, as you choose
+assert app.settings_state()["hangar"] is None, "(no hangar widget data here: it's switched off for this test)"
+app.hangar = A.HangarStatus(network=False)
+hangar_tab = app.settings_state()["hangar"]
+assert hangar_tab["update"] is True and hangar_tab["patch"] and set(hangar_tab) == {"update", "patch", "updated", "checked", "problem"}
+assert A.editor_may_ask("hangar-update:off") and A.editor_may_ask("hangar-update:on")
+app.on_tray("hangar-update:off")
+assert saved[-1]["hangar"]["update"] is False and app.settings_state()["hangar"]["update"] is False
+count = len(saved)
+for junk in ("hangar-update:", "hangar-update:maybe", "hangar-update:1", "hangar-update:ON"):
+    app.on_tray(junk)
+assert len(saved) == count and app.cfg["hangar"]["update"] is False, "anything else changes nothing"
+app.on_tray("hangar-update:on")
+assert saved[-1]["hangar"]["update"] is True and not app.hangar.network and not app.hangar._running, \
+    "saved, but here, as in any preview, nothing is downloaded"
+app.hangar = None
+assert config.DEFAULTS["hangar"]["update"] is True
+print("the exec hangar: its timings are downloaded or not, as you choose")
+
 # ================================================================ odd ones never change anything, or stop the app
 before = mirror.sent[-1]
 junk = ["auto:maybe", "auto:ON", "off_after:0", "off_after:1441", "off_after:abc", "off_after:", "off_after:-5", "off_after:5.5",
