@@ -73,6 +73,10 @@ A few things worth knowing:
 It runs on your own PC, in your browser. It works offline, it can't send keys to the game, and it closes itself about
 ten minutes after you close the page. Click any button on the picture of the MFD to edit it.
 
+<p align="center">
+  <img src="docs/editor.png" alt="The editor: the picture of the MFD with its live preview, the list of situations beside it, and the Button tab editing GEAR, where a tap is the landing gear and holding it is auto land">
+</p>
+
 | Tab | What it's for |
 |---|---|
 | **Button** | A button's words, keys, type, status light and color. Add a preset, or build your own. |
