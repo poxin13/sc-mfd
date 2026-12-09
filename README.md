@@ -33,7 +33,8 @@ For now it's made for one CarrierAce MFD. Other MFDs, and two or more at once, a
    `Documents\SC MFD`. It keeps your panels and settings in a `my-setup` folder beside it.
 2. Run it. It lives in the tray, by the clock. It isn't signed, so the first time Windows may say "Windows protected
    your PC": choose **More info**, then **Run anyway**. If it can't find the MFD's screen, a notification says so and
-   it waits in the tray until the screen appears.
+   it waits in the tray until the screen appears. If DisplayLink's driver ever stops the screen, it tells you that
+   too: unplugging the screen's cable and plugging it back in usually brings it back.
 3. Right-click the tray icon and choose **Open the editor**.
 4. In the editor, open **Settings** and work down the **Setup** list. The one that matters most is telemetry: press
    **Switch it on**, then close the RSI Launcher completely and start it again. Without it, the game sends no ship data.

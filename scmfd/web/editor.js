@@ -2254,7 +2254,9 @@ function settingsPane() {
     step(true, "The MFD app is running"),
     step(mfdOk, mfdOk ? "The MFD is connected" : "Connect the MFD",
       yes(s.mfd.controls, "Its buttons are connected.", "Its buttons aren't connected. Plug in the MFD's own USB cable."),
-      yes(s.mfd.screen, "Its screen is connected.", "Its screen isn't connected. It needs its second USB cable, and DisplayLink's driver."),
+      yes(s.mfd.screen, "Its screen is connected.", s.mfd.screen_stopped
+        ? "Windows has stopped its screen, because DisplayLink's driver failed. Unplug the screen's USB cable and plug it back in. If that doesn't bring it back, restart the PC."
+        : "Its screen isn't connected. It needs its second USB cable, and DisplayLink's driver."),
       yes(s.mfd.mapped, "Its buttons are mapped.", "Its buttons need mapping: MENU, then MAP on the MFD."),
       yes(s.mfd.calibrated, "Its screen is calibrated.", "Its screen needs calibrating: MENU, then CAL on the MFD.")),
     step(s.telemetry.windows === false ? false : s.telemetry.windows === true ? true : null,

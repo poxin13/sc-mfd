@@ -1,4 +1,5 @@
-"""Windows helpers: DPI awareness, monitor enumeration, window styling."""
+"""Windows helpers: DPI awareness, monitor enumeration, window styling, and whether Windows has stopped the MFD's
+screen."""
 import ctypes
 import sys
 from dataclasses import dataclass
@@ -80,6 +81,85 @@ def list_monitors():
     callback = proto(_cb)
     user32.EnumDisplayMonitors(None, None, callback, 0)
     return mons
+
+
+# The MFD's screen, as Device Manager lists it: a DisplayLink display ("WINWING USB 3.0 Display1")
+DISPLAYLINK_VID = "VID_17E9"
+SCREEN_NAME = "WINWING"
+DISPLAY_CLASS = (0x4D36E968, 0xE325, 0x11CE, (0xBF, 0xC1, 0x08, 0x00, 0x2B, 0xE1, 0x03, 0x18))   # Display adapters
+DN_HAS_PROBLEM = 0x400
+
+
+def display_devices():
+    """[(device instance ID, name, Windows' problem code or 0), ...] for each display adapter Windows has, working or
+    not. Empty if Windows won't say."""
+    if not IS_WIN:
+        return []
+    try:
+        return _display_devices()
+    except (OSError, AttributeError, ValueError):
+        return []
+
+
+def _display_devices():
+    class GUID(ctypes.Structure):
+        _fields_ = [("d1", wintypes.DWORD), ("d2", wintypes.WORD), ("d3", wintypes.WORD), ("d4", ctypes.c_ubyte * 8)]
+
+    class DevInfo(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("cls", GUID), ("devinst", wintypes.DWORD), ("reserved", ctypes.c_void_p)]
+
+    setup, cfg = ctypes.WinDLL("setupapi"), ctypes.WinDLL("cfgmgr32")
+    setup.SetupDiGetClassDevsW.restype = ctypes.c_void_p
+    setup.SetupDiGetClassDevsW.argtypes = [ctypes.POINTER(GUID), wintypes.LPCWSTR, wintypes.HWND, wintypes.DWORD]
+    setup.SetupDiEnumDeviceInfo.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DevInfo)]
+    setup.SetupDiGetDeviceInstanceIdW.argtypes = [ctypes.c_void_p, ctypes.POINTER(DevInfo), wintypes.LPWSTR,
+                                                  wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    setup.SetupDiGetDeviceRegistryPropertyW.argtypes = [ctypes.c_void_p, ctypes.POINTER(DevInfo), wintypes.DWORD,
+                                                        ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p, wintypes.DWORD,
+                                                        ctypes.POINTER(wintypes.DWORD)]
+    setup.SetupDiDestroyDeviceInfoList.argtypes = [ctypes.c_void_p]
+    cfg.CM_Get_DevNode_Status.argtypes = [ctypes.POINTER(wintypes.ULONG), ctypes.POINTER(wintypes.ULONG), wintypes.DWORD,
+                                          wintypes.ULONG]
+    d1, d2, d3, d4 = DISPLAY_CLASS
+    cls = GUID(d1, d2, d3, (ctypes.c_ubyte * 8)(*d4))
+    handle = setup.SetupDiGetClassDevsW(ctypes.byref(cls), None, None, 0x2)      # DIGCF_PRESENT: plugged in
+    if handle in (None, ctypes.c_void_p(-1).value):
+        return []
+    out = []
+    try:
+        i = 0
+        while True:
+            info = DevInfo()
+            info.size = ctypes.sizeof(DevInfo)
+            if not setup.SetupDiEnumDeviceInfo(handle, i, ctypes.byref(info)):
+                break
+            i += 1
+            ident = ctypes.create_unicode_buffer(512)
+            if not setup.SetupDiGetDeviceInstanceIdW(handle, ctypes.byref(info), ident, 512, None):
+                continue
+            name = ""
+            for prop in (12, 0):                    # its friendly name, or else its description
+                text = ctypes.create_unicode_buffer(256)
+                if setup.SetupDiGetDeviceRegistryPropertyW(handle, ctypes.byref(info), prop, None, text,
+                                                           ctypes.sizeof(text), None):
+                    name = text.value
+                    break
+            status, problem = wintypes.ULONG(), wintypes.ULONG()
+            if cfg.CM_Get_DevNode_Status(ctypes.byref(status), ctypes.byref(problem), info.devinst, 0) != 0:
+                continue
+            out.append((ident.value, name, (problem.value or -1) if status.value & DN_HAS_PROBLEM else 0))
+    finally:
+        setup.SetupDiDestroyDeviceInfoList(handle)
+    return out
+
+
+def screen_problem(devices=None):
+    """Has Windows stopped the MFD's screen? Its problem code if so (10 is "This device cannot start", which is what a
+    crashed DisplayLink driver leaves), or None if it's working, unplugged, or Windows won't say."""
+    for ident, name, problem in display_devices() if devices is None else devices:
+        if DISPLAYLINK_VID in ident.upper() and SCREEN_NAME in name.upper() and problem:
+            return problem
+    return None
 
 
 def is_mfd_size(m):

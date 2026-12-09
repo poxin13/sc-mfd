@@ -106,7 +106,7 @@ assert cfg["sounds"]["style"] == "tick", "though the setting is still the avioni
 assert tab["backlight"] is None and tab["backlight_levels"] == [], "no screen"
 assert tab["gamelog"] == {"chosen": "", "reading": "", "problem": ""}
 assert tab["telemetry"] == {"windows": False, "note": "", "live": False, "status": "OFF"}
-assert tab["mfd"] == {"controls": False, "screen": False, "mapped": True, "calibrated": True}, "mapped and calibrated already"
+assert tab["mfd"] == {"controls": False, "screen": False, "screen_stopped": False, "mapped": True, "calibrated": True}, "mapped and calibrated already"
 ask()
 ask()
 assert len(mirror.sent) == 1, "only when something has changed..."

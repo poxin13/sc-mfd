@@ -51,6 +51,11 @@ ALREADY_RUNNING = 3     # exit code if an MFD app is already running
 HELD_ACTIONS = {"power_off", "profile_1", "profile_2", "profile_3"}
 # Started by hand without the MFD's screen: it waits in the tray, and says so if the screen isn't there after this long
 NO_SCREEN_NOTICE_S = 5.0
+# Windows has stopped the MFD's screen, almost always because DisplayLink's driver crashed
+SCREEN_STOPPED_NOTICE = ("The MFD's screen has stopped working",
+                         "Windows stopped it because DisplayLink's driver failed. Unplug the MFD's screen cable (not "
+                         "the buttons' cable) and plug it back in. If that doesn't bring it back, restart the PC.")
+SCREEN_STOPPED_STATUS = "The MFD's screen has stopped: unplug its cable and plug it back in"
 NO_SCREEN_NOTICE = ("The MFD's screen isn't connected",
                     "SC MFD is running in the tray, and will use the screen as soon as it appears. Check that "
                     "DisplayLink's driver is installed and both of the MFD's USB cables are plugged in. "
@@ -203,6 +208,7 @@ class App:
         self._light_repeat = None        # [action, step, when to step again] while DAY / NGT is held
         self._mon_missing = False
         self._no_screen_notice_at = None     # started by hand without the MFD's screen: when to say so
+        self._screen_problem = None          # Windows' problem code for the MFD's screen, while it has stopped it
         self._starts_with_windows = False
         self.signal_lost_until = -1.0    # SIGNAL LOST after an eject, until this time
         self._eject_watch = None         # after EJECT is sent: what to look for, to tell whether you really left
@@ -365,6 +371,23 @@ class App:
             winmon.style_window(self.hwnd, mon, topmost=d["topmost"], no_activate=d["no_activate"])
         if prev:
             winmon.set_foreground(prev)  # hand focus straight back (e.g. to the game)
+
+    def _check_screen_device(self):
+        """While the MFD's screen is missing, ask Windows whether it has stopped it (DisplayLink's driver crashed), and
+        if so say what brings it back: once in a notification, and in the tray icon's line and the Setup list."""
+        missing = self.hardware and (self.mon is None or self._mon_missing)
+        problem = winmon.screen_problem() if missing else None
+        if problem == self._screen_problem:
+            return
+        was, self._screen_problem = self._screen_problem, problem
+        if problem is None:
+            log.info("Windows no longer reports a problem with the MFD's screen")
+            return
+        log.warning("Windows has stopped the MFD's screen (problem code %s): DisplayLink's driver failed. Unplugging the "
+                    "screen's cable and plugging it back in usually brings it back", problem)
+        self._no_screen_notice_at = None        # this says more than "isn't connected"
+        if was is None and self.tray is not None:
+            self.tray.notify(*SCREEN_STOPPED_NOTICE)
 
     def check_monitor(self):
         """Follow the MFD screen if Windows moves or re-sizes it, or it's unplugged and plugged back in."""
@@ -770,7 +793,7 @@ class App:
     def _status(self):
         """Short explanation for the tray icon."""
         if self.hardware and (self.mon is None or self._mon_missing):
-            return "Waiting for the MFD's screen"
+            return SCREEN_STOPPED_STATUS if self._screen_problem is not None else "Waiting for the MFD's screen"
         if (self.power.auto and not self.power.on and self.game_watch.running
                 and self._ready_session != self.game_watch.session):
             return "Off: waiting for Star Citizen's menu"
@@ -872,6 +895,7 @@ class App:
             "telemetry": {"windows": self._telemetry_windows(), "note": self._telemetry[1], "live": bool(self.tel.live),
                           "status": tlm.status if tlm is not None else "OFF"},
             "mfd": {"controls": self.hw.mfd is not None, "screen": self.mon is not None and not self._mon_missing,
+                    "screen_stopped": self._screen_problem is not None,
                     "mapped": bool(self.cfg["controls"].get("mapped")),
                     "calibrated": isinstance(self.cfg["display"].get("viewport"), list)},
         }
@@ -1625,6 +1649,7 @@ class App:
         if self.t >= self._next_mon_check:
             self._next_mon_check = self.t + MONITOR_CHECK_S
             self.check_monitor()
+            self._check_screen_device()
         if self._no_screen_notice_at is not None and self.t >= self._no_screen_notice_at:
             self._no_screen_notice_at = None
             if self.mon is None and self.tray is not None:
