@@ -673,6 +673,11 @@ assert texts == [app._status(), "", "Open the editor (panels and settings)", "",
                  f"Check for updates (version {A.__version__})", "Restart the MFD app", "Exit"], ("only what you'd do now: settings are in the editor", texts)
 app.on_tray("editor")
 assert started[-1][0][1:] == ["-m", "scmfd.editor"] and started[-1][1]["cwd"] == str(APP)
+# as SC-MFD.exe, a program it starts unpacks its own files: it mustn't use the app's, which go when the app closes
+assert started[-1][1]["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1" and started[-1][1]["env"]["PATH"] == os.environ["PATH"]
+app.on_tray("restart")
+assert started[-1][0][1:] == ["-m", "scmfd", "--replace"] and started[-1][1]["env"]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+started.pop()
 app.on_tray("go-back")
 assert len(started) == 1 and not any("original" in t.lower() or "go back" in t.lower() for t in texts), "no going back"
 on, changed = [False], []
@@ -738,6 +743,7 @@ from scmfd import app, config, winmon
 app.DATA = pathlib.Path({data!r})
 app.PID_PATH = app.DATA / "scmfd.pid"
 winmon.single_instance = lambda name: print("lock:", name) or False
+app._say_already_running = lambda: print("box")
 app.App = lambda *a, **k: sys.exit("FAILED: it started anyway")
 app.main({args!r})
 """
@@ -748,6 +754,7 @@ with tempfile.TemporaryDirectory() as t:
         r = subprocess.run([sys.executable, "-c", CODE.format(app=str(APP), data=t, args=args)], capture_output=True, text=True,
                            timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
         assert r.returncode == A.ALREADY_RUNNING == 3 and "lock: SCMFD_single_instance" in r.stdout, (args, r.stdout, r.stderr)
+        assert "box" not in r.stdout, "(with somewhere to print, there's no message box)"
         assert {f.name: f.read_text() for f in pathlib.Path(t).iterdir()} == {
             "scmfd.log": "the log of the one that's running", "scmfd.pid": "123"}, args
 print("only one MFD app runs at a time, even in a window, and the other one's log is safe")

@@ -1118,11 +1118,15 @@ class App:
 
     @staticmethod
     def _start_program(command):
-        """Start another program that keeps running if this one closes."""
+        """Start another program that keeps running if this one closes. As SC-MFD.exe, the new one has to unpack its own
+        files: otherwise it uses this one's, which are deleted as this one closes (a restart, or the editor staying
+        open after the MFD app has gone), and it carries on without half of itself. See PyInstaller's notes on an
+        application restarting itself."""
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         try:
             subprocess.Popen(command, cwd=str(ROOT), creationflags=flags, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
         except OSError:
             log.exception("couldn't start %s", command[0])
 
@@ -2062,6 +2066,18 @@ def setup_logging(verbose, logfile):
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
 
 
+ALREADY_RUNNING_TEXT = ("SC MFD is already running. Its icon is in the tray by the clock, and may be hidden under the "
+                        "^ arrow.\n\nTo start it again, right-click the icon and choose Restart the MFD app.")
+
+
+def _say_already_running():
+    """A message box, so starting it a second time doesn't look like nothing happened."""
+    try:
+        ctypes.windll.user32.MessageBoxW(None, ALREADY_RUNNING_TEXT, "SC MFD", 0x40 | 0x10000)   # information, in front
+    except (AttributeError, OSError):
+        pass
+
+
 def close_running(wait_s=10.0):
     """Ask the MFD app that's running to close, as Exit in its tray menu would, and wait for it. If it doesn't, it's
     made to. Only ever an MFD app: Windows may have given its number to another program since. True if one was closed."""
@@ -2126,6 +2142,8 @@ def main(argv=None):
         close_running()
     if not args.snapshot and not winmon.single_instance("SCMFD_single_instance"):
         print("An MFD app is already running. Close it first (Exit in its tray menu).")
+        if sys.stderr is None and not (args.background or args.replace):
+            _say_already_running()      # started by hand from Explorer, where nothing printed can be seen
         sys.exit(ALREADY_RUNNING)
     fullscreen = not (args.window or args.snapshot)
     setup_logging(args.verbose, "scmfd.log" if fullscreen else None if args.snapshot else "scmfd-window.log")
